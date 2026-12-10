@@ -1,4 +1,4 @@
-HMIDEVBOOK 1.1.0
+HMIDEVBOOK 1.1.1
 ================
 
 What it does
@@ -81,6 +81,20 @@ Every company lays out its IO list, C&E and PLC program its own way.
 How this job's documents are laid out is written in one file:
   hmi_build\hmibuild_config.json
 The first build of a folder writes it with the built-in settings.
+
+On a job it has not seen, the program works two things out for itself
+and saves them in that file:
+  - If no PLC data type in udt_map is used in the exports, it picks
+    the data types whose tags are named like instrument or equipment
+    tags, or are on the IO list or C&E, and treats them as devices.
+    The Ignition UDT is assumed to have the same name as the PLC data
+    type. Tags described as "Spare" are left out.
+  - If the IO list's drawing numbers do not fit pid_regex, the
+    pattern is taken from the drawing numbers themselves.
+The log lists what was worked out. It is a starting point: open the
+file, put your real UDT names in udt_map, and remove any data type
+that is not a device.
+
 Edit it in Notepad, save, build again. A setting in the file replaces
 the built-in setting of the same name. To reuse a job's settings on
 the next job from the same company, copy the file into the new
@@ -124,7 +138,8 @@ IO list: io_layouts
              separate minimum and maximum columns
   A limit cell may carry units ("1050 PSIG"); the number is taken.
   "sheets": [] reads the one fullest sheet. Name sheets there to read
-  several: "sheets": ["CONTROLLER IO", "LOCAL CONTROL PANEL IO"].
+  only those, or set "all_sheets": true to read every sheet that has
+  the heading row (the built-in tag-drawing layout does).
   Two layouts are built in: instrument-tag (Instrument Tag, P&ID) and
   tag-drawing (TAG, DRAWING NAME, SIGNAL TYPE, RANGE, HI HI ALARM).
 
@@ -184,7 +199,7 @@ What has and has not been tried
 The reading and placement logic was scored against one real job, from
 the Linux command line. The Windows program and its window are checked
 by automated tests on an invented demo plant each time it is built.
-As of 1.1.0 nobody has used the window by hand on a real job. Check
+As of 1.1.1 nobody has used the window by hand on a real job. Check
 the workbook against your documents before you rely on it.
 
 From source (for developers)

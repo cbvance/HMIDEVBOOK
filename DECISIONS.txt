@@ -57,3 +57,10 @@ LICENCE
 - The bare sheet number pattern is unchanged by default (3 digits); 4 digit sheets need pid_bare_regex.
 - One C&E sheet is read. Reading several matrices of different forms from one workbook was left out.
 - No schema for any real job is in the repository. The alternate layout used by the tests is the invented Demo Plant, written to a temp folder at test time.
+
+1.1.1 - A NEW JOB MUST GIVE A USEFUL WORKBOOK ON THE FIRST BUILD
+- 1.1.0 recognised a new job's documents and then found 0 devices until the config file was edited by hand. That was a design mistake.
+- When no tag (other than ignored test tags) has a data type in udt_map, device data types are worked out: most tags named like instrument/equipment tags, or several on the IO list or C&E. UDT name = PLC type name. Roles come from words in the type name. Any trailing _Word after the tag number is taken as a suffix. Tags described as "Spare" are left out.
+- When no IO list drawing number fits pid_regex, the pattern is taken from the IO list drawing numbers.
+- Both only happen when the configured settings match nothing, so a job that already works is not touched. What was worked out is logged and saved into hmibuild_config.json, also when that file already existed with settings that matched nothing.
+- The tag-drawing IO layout reads every sheet that has its heading row.

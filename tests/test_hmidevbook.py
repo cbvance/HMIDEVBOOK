@@ -244,7 +244,7 @@ def test_other_schema():
         r = h.run(d, seen.append)
         assert r, seen
         said = "\n".join(seen)
-        assert "[CONTROLLER IO]" in said and "(layout: tag-drawing)" in said, said
+        assert "[CONTROLLER IO, SAFETY IO]" in said and "(layout: tag-drawing)" in said, said
         assert f"{sum(1 for c in fx.CE_CAUSES if len(c) > 1)} causes, {len(fx.CE_EFFECTS)} effects  (layout: tag-number)" in said
         wb = openpyxl.load_workbook(r["workbook"])
         tags = {x["PLC Tag"]: x for x in table(wb["Screen Tags"])}
@@ -265,32 +265,52 @@ def test_other_schema():
                    for x in trips), trips[0]
         sp = {x["PLC Tag"]: x for x in table(wb["Setpoints"])}
         assert sp["PIT_5101"]["HH (PLC)"] == 270 and sp["PIT_5101"]["HH (IO list)"] == 270, sp["PIT_5101"]
-        assert sp["PIT_5107"]["Check"] == "not on IO list"     # it is on the second sheet, not read yet
+        assert sp["PIT_5107"]["HH (IO list)"] == 275            # from the second IO sheet
         assert sp["TT_5402"]["Check"] == "range differs"
         wb.close()
 
-        # naming sheets reads more than one IO list sheet
+        # naming sheets limits the IO list to them
         cfgp = os.path.join(d, "hmi_build", "hmibuild_config.json")
         with open(cfgp, encoding="utf8") as f:
             cfg = json.load(f)
         lay = [dict(l) for l in h.DEFAULT_CONFIG["io_layouts"]]
-        lay[1]["sheets"] = ["Controller IO", "Safety IO"]
+        lay[1]["sheets"] = ["Safety IO"]
         cfg["io_layouts"] = lay
         with open(cfgp, "w", encoding="utf8") as f:
             json.dump(cfg, f)
         seen = []
         r = h.run(d, seen.append)
-        assert r and any("[CONTROLLER IO, SAFETY IO]" in x and f"{len(fx.IO_ROWS) - 1} IO list points" in x
-                         for x in seen), seen
-        assert sum(1 for x in r["devices"] if x["screen"]) >= 0.9 * len(fx.DEVICES)
-        assert next(x for x in r["devices"] if x["name"] == "PIT_5107")["rec"]["hh"] == 275
+        n_scs = sum(1 for x in fx.IO_ROWS if x[4] == "SCS")
+        assert r and any("[SAFETY IO]" in x and f"{n_scs} IO list points" in x for x in seen), seen
+        assert next(x for x in r["devices"] if x["name"] == "PIT_5101")["rec"] is None
 
-        # a job nothing is set up for says what to do, in the log
+        # a job nothing is set up for: device types and drawing numbering are worked out
         os.remove(cfgp)
         seen = []
-        assert h.run(d, seen.append), seen
+        r = h.run(d, seen.append)
+        assert r, seen
         said = "\n".join(seen)
-        assert "Devices found in the PLC exports: 0" in said and "AnalogInput (" in said and "udt_map" in said, said
+        assert "worked out from the tag names" in said and "pattern was" in said, said
+        assert "[CONTROLLER IO, SAFETY IO]" in said, said
+        got = {x["name"]: x for x in r["devices"]}
+        on_io = {x[0] for x in fx.IO_ROWS}
+        for ctrl, name, dt, desc, limits, pid in fx.DEVICES:
+            x = got[fx.ALT_RENAME.get(name, name)]
+            assert x["udt"] == fx.ALT_TYPES[dt], (name, x["udt"])
+            if name.replace("_", "-") in on_io:     # this layout has no equipment column to place the rest by
+                assert x["pid"] == pid[2:], (name, x["pid"], pid)
+        assert len(got) == len(fx.DEVICES), sorted(set(got) - {fx.ALT_RENAME.get(x[1], x[1]) for x in fx.DEVICES})
+        assert sum(1 for x in got.values() if x["screen"]) >= 0.9 * len(got)
+        wb = openpyxl.load_workbook(r["workbook"])
+        trips = table(wb["Trips"])
+        assert {x["PLC Trip Tag"] for x in trips if x["Effect Tag"] == "P-5101"} == {"P_5101_FO"}, trips[0]
+        assert len(table(wb["Setpoints"])) >= 14
+        wb.close()
+        with open(cfgp, encoding="utf8") as f:
+            saved = json.load(f)
+        assert saved["udt_map"]["AnalogInput"] == "AnalogInput" and saved["pid_prefix"] == "", saved["udt_map"]
+        seen = []                       # the saved settings are then simply used
+        assert h.run(d, seen.append) and "worked out" not in "\n".join(seen)
         with open(cfgp, "w") as f:
             f.write("{ not json")
         seen = []

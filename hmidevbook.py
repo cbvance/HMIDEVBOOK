@@ -39,7 +39,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 APP = "HMIDEVBOOK"
-VERSION = "1.1.0"         # the one place the version is kept
+VERSION = "1.1.1"         # the one place the version is kept
 LOG_NAME = "hmidevbook.log"
 
 DEFAULT_CONFIG = {
@@ -77,6 +77,8 @@ DEFAULT_CONFIG = {
     },
     "standard_screens": ["Main Menu", "IO Networks", "Trend", "Alarms"],
     "ocr_dpi": 200,
+    # true: leave out device tags whose PLC description is just "Spare".
+    "ignore_spare_descriptions": False,
 
     # ---- schema: how this job's documents are laid out ---------------------
     # Everything below can be changed per job in hmi_build/hmibuild_config.json.
@@ -102,7 +104,8 @@ DEFAULT_CONFIG = {
                   "Trip_16", "FireDetect"],
     # IO list layouts, tried in order. A sheet is an IO list when one row in its
     # first 15 holds a "tag" heading and a "pid" heading of the same layout.
-    # "sheets": [] reads the one best sheet; name sheets to read several.
+    # "sheets": [] reads the one best sheet; name sheets to read several, or set
+    # "all_sheets": true to read every sheet that has the heading row.
     # "range" is a single cell such as "0-1500 PSIG", used when there are no
     # separate EU Min / EU Max columns.
     "io_layouts": [
@@ -114,7 +117,7 @@ DEFAULT_CONFIG = {
                      "eumin": ["EU MIN"], "eumax": ["EU MAX"], "units": ["EU UNITS", "UNITS"], "range": [],
                      "ll": ["LL"], "l": ["L"], "h": ["H"], "hh": ["HH"], "loc": ["LOCATION"],
                      "notes": ["NOTES"]}},
-        {"name": "tag-drawing", "sheets": [],
+        {"name": "tag-drawing", "sheets": [], "all_sheets": True,
          "columns": {"tag": ["TAG"], "desc": ["DESCRIPTION"], "pid": ["DRAWING NAME", "DRAWING", "DRAWING NO"],
                      "equip": ["EQUIPMENT"], "system": ["SYSTEM"], "iotype": ["SIGNAL TYPE"],
                      "rectype": ["FUNCTION"], "status": [], "addr": [],
@@ -368,10 +371,12 @@ def read_iolist(path, sheet, cfg, log):
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     book = {ws.title: list(_sheet_rows(ws)) for ws in wb.worksheets
-            if ws.title == sheet or any(lay.get("sheets") and _wanted(lay, ws.title) for lay in cfg["io_layouts"])}
+            if ws.title == sheet or any((lay.get("sheets") or lay.get("all_sheets")) and _wanted(lay, ws.title)
+                                        for lay in cfg["io_layouts"])}
     wb.close()
     lay = next(l for l in cfg["io_layouts"] if _wanted(l, sheet) and io_header(book[sheet], l) is not None)
-    todo = [t for t in book if _wanted(lay, t) and io_header(book[t], lay) is not None] if lay.get("sheets") else [sheet]
+    many = lay.get("sheets") or lay.get("all_sheets")
+    todo = [t for t in book if _wanted(lay, t) and io_header(book[t], lay) is not None] if many else [sheet]
     out, seen = [], set()
     for title in todo:
         rows = book[title]
@@ -386,6 +391,7 @@ def read_iolist(path, sheet, cfg, log):
                 continue
             seen.add((key(tag), title))
             rec = {"tag": tag, "key": key(tag), "desc": clean(g("desc")), "pid": pid_of(g("pid"), cfg),
+                   "pid_raw": clean(g("pid")),
                    "equip": clean(g("equip")), "system": clean(g("system")), "iotype": clean(g("iotype")),
                    "rectype": clean(g("rectype")), "addr": clean(g("addr")),
                    "eumin": numq(g("eumin")), "eumax": numq(g("eumax")), "units": clean(g("units")),
@@ -773,6 +779,77 @@ def load_config(folder, write=False):
     return cfg
 
 
+BASIC_TYPES = {"BOOL", "SINT", "INT", "DINT", "LINT", "REAL", "STRING", "TIMER", "COUNTER", "MESSAGE", "CONTROL"}
+# Used when a job's own endings are not known: AC_3300A_FO -> AC_3300A, BT_1904F_Trip -> BT_1904F
+ANY_SUFFIX = r"(?:(?<=\d)|(?<=\d[A-Za-z]))_[A-Za-z]+\d*$"
+ROLE_WORDS = (("trip", r"TRIP|INTERLOCK|INTLK"), ("pid", r"PID|LOOP"), ("motor", r"MOTOR|MTR|VFD|DRIVE|PUMP"),
+              ("valve", r"VALVE|VLV"), ("analog", r"ANALOG_?IN|^AI|ANALOGVALUE"), ("output", r"DIGITAL_?OUT|^DO"))
+
+
+def save_config(folder, changes):
+    """Writes these settings into hmi_build/hmibuild_config.json, keeping the rest."""
+    cfgp = os.path.join(folder, "hmi_build", "hmibuild_config.json")
+    try:
+        with open(cfgp, encoding="utf8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = json.loads(json.dumps(DEFAULT_CONFIG))
+    doc.update(changes)
+    with open(cfgp, "w", encoding="utf8") as f:
+        json.dump(doc, f, indent=2)
+
+
+def infer_pid_numbering(io):
+    """No IO list drawing number fits the configured pattern: work the pattern
+    out from the drawing numbers themselves. '7700-0000-0102' -> sheet '102'."""
+    pre = collections.Counter()
+    for r in io:
+        m = re.match(r"^(.*[-_ .])0*(\d{2,4}[A-Z]?)$", r.get("pid_raw", "").upper())
+        if m:
+            pre[m.group(1)] += 1
+    if not pre or pre.most_common(1)[0][1] < max(3, 0.5 * sum(1 for r in io if r.get("pid_raw"))):
+        return None
+    rx = re.escape(pre.most_common(1)[0][0]).replace("\\ ", " ") + r"0*(\d{2,4}[A-Z]?)(?![0-9])"
+    return {"pid_regex": rx, "pid_drawing_regex": rx, "pid_prefix": "", "pid_bare_regex": r"^0*(\d{2,4}[A-Z]?)\b"}
+
+
+def infer_device_types(plcs, io, ce, cfg):
+    """No PLC data type in udt_map is used in these exports: work out which
+    data types are devices. A type is a device type when most of its tags are
+    named like instrument or equipment tags, or several are on the IO list or
+    C&E. Returns settings to lay over the config, and a line for each type."""
+    known = {r["key"] for r in io} | {k for c in ce["causes"] for k in c["keys"]} | \
+        {k for e in ce["effects"] for k in e["keys"]}
+    by_type = collections.defaultdict(list)
+    for plc in plcs:
+        for t in plc["tags"]:
+            if t["dt"] not in BASIC_TYPES and t["dt"] not in cfg["module_map"]:
+                by_type[t["dt"]].append(t["name"])
+    types, lines = {}, []
+    for dt, tag_names in by_type.items():
+        keys = [key(re.sub(ANY_SUFFIX, "", n)) for n in tag_names]
+        shaped = sum(1 for k in keys if split_tag(k))
+        hits = sum(1 for k in keys if k in known)
+        if (shaped >= 0.5 * len(keys) and (shaped >= 2 or hits)) or hits >= max(2, 0.2 * len(keys)):
+            types[dt] = dt
+            lines.append((len(keys), f"{dt} ({len(keys)} tags, {hits} on the IO list or C&E)"))
+    if not types:
+        return None, []
+    roles = {k: [] for k in cfg["udt_roles"]}
+    for dt in types:
+        for role, words in ROLE_WORDS:
+            if re.search(words, dt.upper()):
+                roles.setdefault(role, []).append(dt)
+                break
+    order = [dt for role in ("motor", "valve", "pid") for dt in sorted(roles.get(role, []))]
+    order += sorted(dt for dt in types if dt not in order and dt not in roles.get("trip", []))
+    order += sorted(roles.get("trip", []))
+    ignore = list(cfg["ignore_tags"])
+    return ({"udt_map": types, "udt_roles": roles, "udt_order": order, "trip_suffix": ANY_SUFFIX,
+             "ignore_spare_descriptions": True, "ignore_tags": ignore},
+            [l for n, l in sorted(lines, reverse=True)])
+
+
 def discover(folder, log, cfg=None):
     found = {"l5x": [], "io": None, "ce": None, "pdf": [], "xlsx": []}
     for fn in sorted(os.listdir(folder)):
@@ -814,7 +891,34 @@ def build(folder, log=None, use_ocr=True):
     log("Reading sources")
     plcs = [read_l5x(p, cfg, log) for p in src["l5x"]]
     io = read_iolist(src["io"][0], src["io"][1], cfg, log) if src["io"] else []
+    learned = {}
+    if io and not any(r["pid"] for r in io):
+        got = infer_pid_numbering(io)
+        if got:
+            cfg.update(got)
+            learned.update(got)
+            for r in io:
+                r["pid"] = pid_of(r["pid_raw"], cfg)
+            log(f"  The drawing numbers in the IO list do not fit the configured pattern, so the pattern was")
+            log(f"  taken from them: {got['pid_regex']}  (for example {next(r['pid_raw'] for r in io if r['pid'])}"
+                f" is sheet {next(r['pid'] for r in io if r['pid'])})")
     ce = read_ce(src["ce"][0], src["ce"][1], cfg, log) if src["ce"] else {"causes": [], "effects": []}
+    left_out = [re.compile(x) for x in cfg["ignore_tags"]]
+    if not any(t["dt"] in cfg["udt_map"] and not any(rx.search(t["name"]) for rx in left_out)
+               and not re.fullmatch(re.escape(t["dt"]) + r"_?\d{1,2}", t["name"])
+               for plc in plcs for t in plc["tags"]):
+        got, lines = infer_device_types(plcs, io, ce, cfg)
+        if got:
+            cfg.update(got)
+            learned.update(got)
+            log("  No PLC data type listed in udt_map is used in these exports, so the device types were")
+            log("  worked out from the tag names. The Ignition UDT is assumed to have the same name:")
+            for l in lines:
+                log(f"    {l}")
+    if learned:
+        save_config(folder, learned)
+        log("  These settings were saved in hmi_build/hmibuild_config.json. Correct them there: UDT names")
+        log("  in udt_map, and remove any data type that is not a device.")
     looked = f" Workbooks looked at: {', '.join(src['xlsx'])}." if src["xlsx"] else " There is no xlsx in the folder."
     if not src["io"]:
         want = " or ".join("'" + "' + '".join(names(l["columns"].get(k))[0] for k in ("tag", "pid")) + "'"
@@ -921,7 +1025,8 @@ def build(folder, log=None, use_ocr=True):
     # ---- devices from the PLC ----------------------------------------
     ignore = [re.compile(x) for x in cfg["ignore_tags"]]
     devices, modules, unmapped = [], [], collections.Counter()
-    basic = {"BOOL", "SINT", "INT", "DINT", "LINT", "REAL", "STRING", "TIMER", "COUNTER", "MESSAGE", "CONTROL"}
+    basic = BASIC_TYPES
+    skip_spares = cfg.get("ignore_spare_descriptions")
     for plc in plcs:
         for t in plc["tags"]:
             if any(rx.search(t["name"]) for rx in ignore) or re.fullmatch(re.escape(t["dt"]) + r"_?\d{1,2}", t["name"]):
@@ -933,6 +1038,8 @@ def build(folder, log=None, use_ocr=True):
             if t["dt"] not in cfg["udt_map"]:
                 if t["dt"] not in basic:
                     unmapped[t["dt"]] += 1
+                continue
+            if skip_spares and clean(t["desc"]).upper() in ("SPARE", "SPARES", "NOT USED"):
                 continue
             pid, why = locate(t["name"], t["desc"])
             k = key(t["name"])

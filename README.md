@@ -52,6 +52,8 @@ How a job's documents are laid out is held in `hmi_build\hmibuild_config.json`, 
 - **IO list:** `io_layouts`, a list of layouts tried in order; each names the headings used for tag, P&ID, description, range, limits and so on, and optionally the sheets to read. Built in: `instrument-tag` and `tag-drawing`.
 - **C&E:** `ce_layouts`, a list of layouts tried in order; each names the cause column headings and the rows that hold each effect's tag, P&ID and description. Built in: `field-device` and `tag-number`.
 
+On a job it has not seen, the program works out the device data types from the tag names (assuming the Ignition UDT has the same name as the PLC type) and the drawing numbering from the IO list, says so in the log, and saves both in the config file for you to correct.
+
 The log names the layout used for each document. When a document is not recognised, or no PLC data type is mapped, the log says what was looked for and which setting to change. `USER-GUIDE.txt` describes every setting.
 
 ## Known limits
