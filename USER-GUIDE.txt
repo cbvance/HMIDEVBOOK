@@ -1,10 +1,12 @@
-HMIDEVBOOK 1.1.1
+HMIDEVBOOK 1.2.0
 ================
 
 What it does
 ------------
 Reads a project folder and writes the HMI Build Workbook.
-It does not read a gateway backup. It does not use the network.
+A second tab, Upgrade / Mod, compares an Ignition gateway backup with
+the new documents and writes an upgrade workbook.
+It does not use the network.
 Nothing is installed. Keep this whole folder together and run
 HMIDEVBOOK.exe from it.
 
@@ -23,7 +25,66 @@ Put these in one folder
   IO list .xlsx    a workbook in one of the known layouts
   C&E .xlsx        a workbook in one of the known layouts
                    (see "A job with different documents")
+  IO list .pdf     used when there is no .xlsx IO list; it must be a
+                   table with a text layer, not a scan
   P&ID .pdf        optional
+  *.gwbk           Ignition gateway backup: Upgrade / Mod tab only,
+                   and required there
+
+Upgrade / Mod workbook
+----------------------
+For a change to a plant that already has an HMI.
+1. Put the gateway backup (.gwbk) in a folder with what describes the
+   change: the new L5X exports, the IO list (.xlsx or .pdf), the C&E,
+   the P&IDs. Only the backup is required.
+2. Choose the Upgrade / Mod tab, pick the folder, press Build Upgrade
+   Workbook.  Command line:  HMIDEVBOOK.exe <folder> --upgrade
+3. Open hmi_build\<project>_Upgrade_Workbook.xlsx.
+
+Every point gets one category:
+  New           on the IO list, not in the PLC export or the gateway
+  HMI only      in the PLC export, not in the gateway
+  Modify        in both, the UDT or the topic differs
+  Demo          in the gateway, not in the documents
+  No change     in both and the same
+  Not compared  a gateway tag whose controller is not in the folder
+
+Sheets:
+  Summary            counts and what was read
+  IO Changes         one row per point, PLC work and HMI work
+  HMI Tag Map        Add / Modify / Delete / Keep, tag path today and
+                     after, the window that shows it
+  HMI Graphics       the same work listed window by window
+  Gateway Findings   missing UDT definitions, duplicate tags, disabled
+                     device connections, window references to tags
+                     that do not exist, tags no window shows
+  Task List, Open Questions, Checkout
+  Gateway Tags, Gateway UDTs, Gateway Windows, Gateway Devices
+                     the gateway as found
+  Documents          the files read, with date and size
+
+Yellow cells are yours. Build again after a new revision arrives and
+what you typed is kept, matched on the tag (or task, question, finding,
+window). What was typed against a row that no longer exists is moved to
+the sheet "Carried Over, No Row".
+
+Things to know:
+- The backup is only read. User records, passwords and connection
+  secrets are not read. Nothing leaves the PC.
+- Tags are matched by name. A renamed tag shows as one Demo and one
+  New or HMI only.
+- Demo means "not in the documents in this folder". Confirm each one
+  before deleting anything.
+- The window for a tag is found by searching the window for the tag
+  path or name. A tag shown through an indirect binding is listed as
+  not shown.
+- The folder and window suggested for a new tag are the ones its
+  drawing or loop neighbours use today. Check them.
+- Without an L5X the IO list alone is compared with the gateway.
+- This tab does not write the HMI Build Workbook, the tag import or
+  the screen plan, and does not change the screen plan.
+- Tried on one real Ignition 8.1 backup with a Vision project. The
+  Ignition 8.3 backup layout has not met a real backup yet.
 
 Run it
 ------

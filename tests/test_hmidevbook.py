@@ -329,6 +329,159 @@ def test_other_schema():
         assert "no IO list found" in said and "'TAG' + 'DRAWING NAME'" in said and "Demo IO.xlsx" in said, said
 
 
+def check_upgrade(folder):
+    """The checks on an upgrade workbook built from the fixtures plus the invented gateway backup."""
+    import openpyxl
+    xl = os.path.join(folder, "hmi_build", "DEMO_Upgrade_Workbook.xlsx")
+    assert os.path.isfile(xl), f"missing output: {xl}"
+    wb = openpyxl.load_workbook(xl)
+    assert wb.sheetnames[:13] == ["Summary", "IO Changes", "HMI Tag Map", "HMI Graphics", "Gateway Findings",
+                                  "Task List", "Open Questions", "Checkout", "Gateway Tags", "Gateway UDTs",
+                                  "Gateway Windows", "Gateway Devices", "Documents"], wb.sheetnames
+    io = {r["Tag"]: r for r in table(wb["IO Changes"])}
+    cat = lambda t: io[t]["Category"]
+    for t in fx.GW_MISSING + ["Rack1_Slot2"]:
+        assert cat(t) == "HMI only", (t, cat(t))
+    for t in fx.GW_WRONG_UDT:
+        assert cat(t) == "Modify" and "MTR E300" in io[t]["HMI Work"], io[t]
+    for f, t, u in fx.GW_EXTRA:
+        assert cat(t) == "Demo" and io[t]["Ignition Tag Today"] == f"{f}/{t}", io[t]
+    assert cat("PI-5801") == "New" and io["PI-5801"]["PLC Work"] == "Add to the PLC program"
+    same = [d[1] for d in fx.DEVICES if d[1] not in fx.GW_MISSING and d[1] not in fx.GW_WRONG_UDT] + ["Rack1_Slot3"]
+    for t in same:
+        assert cat(t) == "No change", (t, cat(t))
+    assert len(io) == len(same) + len(fx.GW_MISSING) + 1 + len(fx.GW_WRONG_UDT) + len(fx.GW_EXTRA) + 1, len(io)
+    assert io["FIT_5110"]["Ignition Tag After"] == "Feed Separator/FIT_5110"
+    assert io["PIT_5101"]["Range"] == "0 to 300 PSIG" and io["PIT_5101"]["P&ID"] == "PD101", io["PIT_5101"]
+    tm = {r["Tag"]: r for r in table(wb["HMI Tag Map"])}
+    assert tm["FIT_5110"]["Action"] == "Add" and tm["FIT_5110"]["Window"] == "Process/Feed Separator", tm["FIT_5110"]
+    assert tm["TT_5199"]["Action"] == "Delete" and tm["P_5102"]["Action"] == "Modify"
+    assert tm["PIT_5101"]["Description Today"].startswith("Feed sep pressure")
+    assert tm["LIT_5302"]["Window"] == "Process/Product Storage"        # found in the uncompressed window format
+    gfx = {r["Window"]: r for r in table(wb["HMI Graphics"])}
+    assert "FIT_5110" in gfx["Process/Feed Separator"]["Tags Involved"] and "TT_5199" in gfx["Process/Feed Separator"]["Tags Involved"]
+    finds = " | ".join(r["Finding"] for r in table(wb["Gateway Findings"]))
+    for part in ("UDT 'VFD_753' is not defined", "Tag PIT_5101 exists 2 times", "Device connection SCS is disabled",
+                 "'Feed Separator/XX_0000', which is not a tag"):
+        assert part in finds, (part, finds)
+    assert "Process/Product Storage'" not in finds      # a window path is not a broken tag reference
+    assert len(table(wb["Checkout"])) == len(fx.GW_MISSING) + 1 + 1 + len(fx.GW_WRONG_UDT) + len(fx.GW_EXTRA)
+    assert [r["Device Connection"] for r in table(wb["Gateway Devices"])] == ["PCS", "SCS"]
+    assert {r["Kind"] for r in table(wb["Gateway Windows"])} == {"Vision window", "Perspective view"}
+    assert any(r["Question"] for r in table(wb["Open Questions"])) and len(table(wb["Task List"])) >= 6
+    everything = " ".join(str(c) for ws in wb.worksheets for r in ws.iter_rows(values_only=True) for c in r if c)
+    assert fx.GW_SECRET not in everything and "admin" not in everything, "user records must never be copied out"
+    wb.close()
+    return xl
+
+
+def test_upgrade():
+    import openpyxl
+    with tempfile.TemporaryDirectory() as td:
+        d = fixture_copy(td)
+        assert "no gateway backup .gwbk (required)" in h.sources_line(d, "upgrade")
+        seen = []
+        assert h.run(d, seen.append, mode="upgrade") is None and "gateway backup is required" in seen[-1], seen
+        fx.make_gateway(d)
+        line = h.sources_line(d, "upgrade")
+        assert "gateway backup (Demo_Gateway.gwbk)" in line and "2 L5X" in line, line
+        seen = []
+        r = h.run(d, seen.append, mode="upgrade")
+        assert r and seen[-1] == "Done.", seen
+        said = "\n".join(seen)
+        assert "32 tag instances, 10 UDT definitions, 2 device connections, 3 windows" in said, said
+        assert "Comparison: 1 New,  5 HMI only,  1 Modify,  1 Demo,  29 No change" in said, said
+        xl = check_upgrade(d)
+        out = os.listdir(os.path.join(d, "hmi_build"))
+        assert "screen_plan.xlsx" not in out and not any("HMI_Build" in x or "ignition_tags" in x for x in out), out
+
+        # what people type into the yellow cells survives the next build
+        wb = openpyxl.load_workbook(xl)
+        ws = wb["IO Changes"]
+        hdr = [c.value for c in ws[1]]
+        for row in ws.iter_rows(min_row=2):
+            if row[hdr.index("Tag")].value == "FIT_5110":
+                row[hdr.index("Status")].value, row[hdr.index("Notes")].value = "In Progress", "waiting on the vendor"
+            if row[hdr.index("Tag")].value == "TT_5199":
+                row[hdr.index("Notes")].value = "confirmed removed"
+        ws = wb["Task List"]
+        hdr = [c.value for c in ws[1]]
+        ws.cell(row=2, column=hdr.index("Est Hrs") + 1).value = 6
+        ws.cell(row=2, column=hdr.index("Owner") + 1).value = "CV"
+        wb.save(xl)
+        wb.close()
+        seen = []
+        assert h.run(d, seen.append, mode="upgrade") and any("Carried over" in x and "3 filled-in rows" in x for x in seen), seen
+        wb = openpyxl.load_workbook(xl)
+        io = {x["Tag"]: x for x in table(wb["IO Changes"])}
+        assert (io["FIT_5110"]["Status"], io["FIT_5110"]["Notes"]) == ("In Progress", "waiting on the vendor")
+        t1 = table(wb["Task List"])[0]
+        assert (t1["Est Hrs"], t1["Owner"]) == (6, "CV"), t1
+        wb.close()
+        check_upgrade(d)
+        # a typed-in row that no longer exists is kept on its own sheet, not dropped
+        os.remove(os.path.join(d, "Demo_Gateway.gwbk"))
+        fx.GW_EXTRA, keep = [], fx.GW_EXTRA
+        try:
+            fx.make_gateway(d)
+        finally:
+            fx.GW_EXTRA = keep
+        assert h.run(d, QUIET, mode="upgrade")
+        wb = openpyxl.load_workbook(xl)
+        lost = table(wb["Carried Over, No Row"])
+        assert lost and lost[0]["Row"] == "TT_5199" and "confirmed removed" in lost[0]["What Was Typed"], lost
+        wb.close()
+
+    # the IO list as a pdf, and no PLC export at all
+    with tempfile.TemporaryDirectory() as td:
+        d = fixture_copy(td)
+        os.remove(os.path.join(d, "Demo_Plant_IO_List.xlsx"))
+        fx.make_iolist_pdf(d)
+        fx.make_gateway(d)
+        line = h.sources_line(d, "upgrade")
+        assert "IO list (Demo IO List.pdf)" in line and "P&ID (Demo_Plant_PID.pdf)" in line, line
+        seen = []
+        r = h.run(d, seen.append, mode="upgrade")
+        assert r and any(f"Demo IO List.pdf [pdf]: {len(fx.IO_ROWS) - 1} IO list points" in x for x in seen), seen
+        check_upgrade(d)
+        rec = next(x for x in r["devices"] if x["name"] == "PIT_5101")["rec"]
+        assert (rec["pid"], rec["eumax"], rec["hh"], rec["units"]) == ("PD101", 300, 270, "PSIG"), rec
+        assert h.run(d, QUIET) is not None                  # the ordinary build reads a pdf IO list too
+        for f in ("DEMO_PCS.L5X", "DEMO_SCS.L5X"):
+            os.remove(os.path.join(d, f))
+        seen = []
+        r = h.run(d, seen.append, mode="upgrade")
+        assert r and "no L5X in the folder" in "\n".join(seen), seen
+        cats = {x["tag"]: x["cat"] for x in r["changes"]}
+        assert cats["PIT-5101"] == "No change" and cats["FIT-5110"] == "New" and cats["TT_5199"] == "Demo", cats
+        assert os.path.basename(r["workbook"]) == "DemoGateway_Upgrade_Workbook.xlsx"
+
+
+def test_gateway_83():
+    """The file layout of an Ignition 8.3 backup, as described; invented content."""
+    import json
+    import zipfile
+    with tempfile.TemporaryDirectory() as td:
+        base = "config/resources/core/ignition/tag-definition/default/"
+        inst = lambda n, t: {"name": n, "tagType": "UdtInstance", "typeId": t,
+                             "parameters": {"Topic": {"dataType": "String", "value": "[PCS]"}}}
+        with zipfile.ZipFile(os.path.join(td, "g.gwbk"), "w") as z:
+            z.writestr("backupinfo.xml", "<b><version>8.3.0</version></b>")
+            z.writestr(base + "udts.json", json.dumps({"tags": [
+                {"name": "AI", "tagType": "UdtType", "tags": [{"name": "Value", "tagType": "AtomicTag"}]}]}))
+            z.writestr(base + "tags.json", json.dumps({"tags": [
+                {"name": "Feed Separator", "tagType": "Folder", "tags": [inst("PIT_5101", "AI"), inst("TT_5199", "AI")]}]}))
+            z.writestr("config/resources/core/com.inductiveautomation.opcua/device/PCS/config.json",
+                       json.dumps({"enabled": True, "settings": {"hostname": "192.0.2.10"}}))
+            z.writestr("projects/Demo/com.inductiveautomation.perspective/views/Overview/view.json",
+                       json.dumps({"p": "[default]Feed Separator/PIT_5101/Value"}))
+        g = h.read_gateway(os.path.join(td, "g.gwbk"), QUIET)
+        assert g["layout"].startswith("8.3") and [u["name"] for u in g["udts"]] == ["AI"], g["udts"]
+        assert sorted(i["path"] for i in g["instances"]) == ["Feed Separator/PIT_5101", "Feed Separator/TT_5199"], g["instances"]
+        assert g["devices"][0]["name"] == "PCS" and g["windows"][0]["tags"] == ["Feed Separator/PIT_5101"], g
+        assert any("8.3" in n for n in g["notes"])
+
+
 def drawing_only_copy(td):
     """The fixture folder with the P&ID turned into pictures: no text layer."""
     import pymupdf
@@ -425,6 +578,28 @@ def test_window():
             assert str(ui["open_output"]["state"]) == "normal"
             with open(os.path.join(empty, "hmi_build", h.LOG_NAME), encoding="utf8") as f:
                 assert "Traceback" in f.read()
+
+            # the Upgrade / Mod tab
+            assert ui["tabs"].index("end") == 2
+            ui["tabs"].select(1)
+            root.update()
+            ups = ("up_open_workbook", "up_open_output")
+            assert all(str(ui[k]["state"]) == "disabled" for k in ups)
+            fx.make_gateway(d)
+            ui["up_folder"].set(d)
+            assert pump(lambda: "gateway backup (Demo_Gateway.gwbk)" in ui["up_found"]["text"], 10), ui["up_found"]["text"]
+            ui["up_build"].invoke()
+            assert str(ui["build"]["state"]) == "disabled"      # one build at a time, whichever tab
+            assert pump(lambda: not ui["state"]["busy"], 120), text()
+            assert pump(lambda: "Done." in text(), 5), text()
+            assert "upgrade / modification workbook" in text() and "STOPPED" not in text(), text()
+            assert all(str(ui[k]["state"]) == "normal" for k in ups + ("up_build", "build"))
+            check_upgrade(d)
+            ui["up_folder"].set(empty)
+            ui["up_build"].invoke()
+            assert pump(lambda: not ui["state"]["busy"], 60)
+            assert pump(lambda: "STOPPED: No .gwbk" in text(), 5), text()
+            assert str(ui["up_open_workbook"]["state"]) == "disabled"
     finally:
         root.destroy()
 
@@ -444,8 +619,8 @@ def exe_tests(exe):
                                   and not os.path.exists(os.path.join(p, "tesseract")))
     env.pop("TESSDATA_PREFIX", None)
 
-    def go(folder):
-        r = subprocess.run([exe, folder], env=env, timeout=900, stdin=subprocess.DEVNULL)
+    def go(folder, *flags):
+        r = subprocess.run([exe, folder] + list(flags), env=env, timeout=900, stdin=subprocess.DEVNULL)
         logp = os.path.join(folder, "hmi_build", h.LOG_NAME)
         text = ""
         if os.path.isfile(logp):
@@ -460,6 +635,13 @@ def exe_tests(exe):
         assert "3 sheets identified" in text and "Done." in text, "P&ID was not read by the exe"
         check_outputs(d)
         print("ok   exe built the fixture workbook, tags JSON and screen plan")
+
+        fx.make_gateway(d)
+        rc, text = go(d, "--upgrade")
+        print(text)
+        assert rc == 0 and "Done." in text, f"exit code {rc}"
+        check_upgrade(d)
+        print("ok   exe built the upgrade workbook from a gateway backup")
 
         empty = os.path.join(td, "empty")
         os.makedirs(empty)
@@ -491,7 +673,9 @@ def exe_tests(exe):
 def main(argv):
     if "--exe" in argv:
         return exe_tests(argv[argv.index("--exe") + 1])
-    for t in (test_units, test_version, test_end_to_end, test_other_schema, test_run_and_log_file, test_drawing_only_pid,
+    for t in (test_units, test_version, test_end_to_end, test_other_schema, test_upgrade, test_gateway_83,
+              test_run_and_log_file,
+              test_drawing_only_pid,
               test_window):
         note = t()
         print(f"{'skip' if note else 'ok  '} {t.__name__}" + (f": {note}" if note else ""))

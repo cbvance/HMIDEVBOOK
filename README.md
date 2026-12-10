@@ -4,7 +4,8 @@ HMIDEVBOOK reads the documents of a controls project and writes the HMI Build Wo
 It takes the Studio 5000 PLC exports, the IO list, the cause and effect matrix and the P&IDs from one folder.
 It writes an Excel workbook of screens and devices, an Ignition tag import file, and a screen plan you edit.
 It is a portable Windows program: no installer, no Python, no admin rights.
-It makes no network calls and reads no gateway backup.
+A second tab builds an upgrade / modification workbook: an Ignition gateway backup compared with the new documents.
+It makes no network calls.
 
 ## Download and run
 
@@ -21,7 +22,9 @@ The exe is not code signed, so Windows SmartScreen may ask before the first run 
 | `*.L5X` | **Required.** One Studio 5000 export per controller | file extension |
 | IO list `.xlsx` | optional | a sheet whose heading row matches one of the IO list layouts |
 | C&E `.xlsx` | optional | a sheet whose heading row matches one of the C&E layouts |
-| P&ID `.pdf` | optional | any pdf; a name containing `PID` or `P&ID` wins if there are several |
+| IO list `.pdf` | optional | used when there is no `.xlsx` IO list: a pdf whose first pages hold a ruled table with an IO list heading row |
+| P&ID `.pdf` | optional | any other pdf; a name containing `PID` or `P&ID` wins if there are several |
+| `*.gwbk` | Upgrade / Mod tab only, **required there** | file extension; the newest if there are several |
 
 **The PLC export is required.** Devices come from the controller tags; without an L5X there is nothing to build and the program stops and says so.
 
@@ -38,6 +41,29 @@ A subfolder named `hmi_build` inside your folder:
 | `hmidevbook.log` | the log of the last run, with the full error if it stopped |
 
 **UDT definitions must already exist in the gateway before the tag import.** The JSON holds instances only (`AI`, `AO`, `DI`, `DO`, `PIDi`, `MTR`, `MTR E300`, `VFD_753`, `Trip_16`, `Vlv`, `FireDetect`); it does not create the types.
+
+## Upgrade / Mod workbook
+
+For a change to a plant that already has an HMI. Put the Ignition gateway backup (`.gwbk`) in the folder with whatever describes the change (new L5X exports, IO list as `.xlsx` or `.pdf`, C&E, P&IDs), choose the **Upgrade / Mod** tab and press **Build Upgrade Workbook**. Command line: `HMIDEVBOOK.exe <folder> --upgrade`.
+
+It writes `hmi_build\<project>_Upgrade_Workbook.xlsx`. It does not write the HMI Build Workbook, the tag import or the screen plan. Every point is put in one category:
+
+| Category | Meaning |
+|---|---|
+| New | on the IO list, not in the PLC export or the gateway: PLC and HMI work |
+| HMI only | in the PLC export, not in the gateway: add the tag and show it |
+| Modify | in both, but the UDT or the topic differs |
+| Demo | in the gateway, not in the documents: delete after confirming |
+| No change | in both and the same |
+| Not compared | a gateway tag whose controller is not in the folder |
+
+Sheets: Summary, IO Changes, HMI Tag Map, HMI Graphics (the work window by window), Gateway Findings (missing UDT definitions, duplicate tags, disabled device connections, window references to tags that do not exist, tags no window shows), Task List, Open Questions, Checkout, then the gateway as found: Gateway Tags, Gateway UDTs, Gateway Windows, Gateway Devices, and Documents.
+
+Yellow cells are yours. They are read back and kept when the workbook is built again; anything typed against a row that no longer exists goes to a sheet named `Carried Over, No Row`.
+
+The backup is only read. Tags, UDT definitions, device connections and window contents are read from it; user records, passwords and connection secrets are not, and nothing from it leaves the PC.
+
+The PLC export is optional here. Without it the IO list alone is compared with the gateway, and HMI only cannot be told from New.
 
 ## The screen plan
 
@@ -64,6 +90,10 @@ The log names the layout used for each document. When a document is not recognis
 - With no P&ID text at all, the workbook is still built: screens are named by P&ID number and the Equipment Master comes from the IO list.
 - A document is read only if a layout in the config file describes it. Layouts cover a heading row over one row per point (IO list) and one matrix with causes down and effects across (C&E). One C&E sheet is read; vendor package matrices in other forms are not.
 - The second built-in layouts and the settings above were added in 1.1.0 and tried on one further real job from the command line; the result was not checked line by line against that job's documents.
+- The upgrade workbook was added in 1.2.0. The gateway reader was tried on one real Ignition 8.1 backup (Vision project) from the Linux command line, and the counts looked right; the categories were not checked line by line against that plant. The Ignition 8.3 backup layout is written from its description and has never met a real 8.3 backup. Perspective views are searched for tag paths but only an invented one has been tried.
+- Which window shows a tag is found by searching the window for the tag's path or name. A tag shown only through an indirect binding (a path built at run time) is listed as not shown. The folder and window suggested for a new tag are those its drawing or loop neighbours use today; they are a suggestion.
+- A tag is matched between PLC, IO list and gateway by name. A renamed tag appears as one Demo and one New or HMI only.
+- An IO list as a pdf is read only when it is a table with ruled lines or clear columns and a text layer. A scanned IO list is not read.
 - Close the workbook and the screen plan in Excel before building again, or the build stops because it cannot write the file.
 - Started with a folder argument the exe has no console: it says nothing on screen. Look at the exit code and `hmi_build\hmidevbook.log`.
 - The exe is not code signed.

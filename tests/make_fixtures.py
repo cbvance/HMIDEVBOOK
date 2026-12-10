@@ -423,6 +423,134 @@ def make_alt(folder):
         json.dump(cfg, f, indent=2)
 
 
+# --------------------------------------------------------------------------
+# An invented gateway backup for the upgrade workbook tests: Demo Plant's HMI
+# as it might stand before a modification. Written to a temp folder by the
+# tests, never committed. The differences from DEVICES are the test:
+GW_FOLDER = {"PD101": "Feed Separator", "PD102": "Feed Separator", "PD103": "Product Storage Tank",
+             "PD104": "Cooling Water System", "PD105": "Instrument Air Package", "PD106": "Flare Knockout Drum",
+             "PD107": "ESD Fire and Gas Detection"}
+GW_MISSING = ["FIT_5110", "XA_5704", "P_5303", "ZZ_9901"]    # in the PLC, not in the gateway: HMI only
+GW_WRONG_UDT = {"P_5102": "MTR"}                              # the PLC says MTR_E300: Modify
+GW_EXTRA = [("Feed Separator", "TT_5199", "AI")]              # in the gateway only: Demo
+GW_TYPES = ["AI", "AO", "DI", "DO", "PIDi", "MTR", "MTR E300", "Trip_16", "Vlv", "Modules/AI_MOD_8"]   # no VFD_753
+GW_SECRET = "pbkdf2-NOT-A-REAL-HASH-0123456789abcdef"
+
+
+def make_gateway(folder, name="Demo_Gateway.gwbk"):
+    import gzip
+    import json
+    import sqlite3
+    import tempfile
+    import zipfile
+    udt = {"AI": "AI", "AO": "AO", "DI": "DI", "DOut": "DO", "PIDi": "PIDi", "MTR": "MTR", "MTR_E300": "MTR E300",
+           "VFD_753": "VFD_753", "Trip_16": "Trip_16", "Vlv": "Vlv"}
+    with tempfile.TemporaryDirectory() as td:
+        dbp = os.path.join(td, "db.idb")
+        db = sqlite3.connect(dbp)
+        db.executescript("""
+            create table SYSPROPS (ID integer, SYSTEMNAME text);
+            insert into SYSPROPS values (0, 'DemoGateway');
+            create table TAGPROVIDERSETTINGS (TAGPROVIDERSETTINGS_ID integer, NAME text);
+            insert into TAGPROVIDERSETTINGS values (1000002, 'default');
+            create table DEVICESETTINGS (DEVICESETTINGS_ID integer, NAME text, TYPE text, ENABLED integer);
+            insert into DEVICESETTINGS values (1, 'PCS', 'LogixDriver', 1);
+            insert into DEVICESETTINGS values (2, 'SCS', 'LogixDriver', 0);
+            create table LOGIXDRIVERSETTINGS (DEVICESETTINGSID integer, HOSTNAME text);
+            insert into LOGIXDRIVERSETTINGS values (1, '192.0.2.10');
+            insert into LOGIXDRIVERSETTINGS values (2, '192.0.2.11');
+            create table INTERNALUSERTABLE (USERNAME text, PASSWORD text);
+            create table TAGCONFIG (ID text, PROVIDERID integer, FOLDERID text, CFG text, RANK integer, NAME text);
+        """)
+        db.execute("insert into INTERNALUSERTABLE values ('admin', ?)", (GW_SECRET,))
+        n = [0]
+
+        def put(parent, cfg, provider=1000002, name=None):
+            n[0] += 1
+            i = f"id-{n[0]}"
+            db.execute("insert into TAGCONFIG values (?,?,?,?,?,?)",
+                       (i, provider, parent, json.dumps(cfg) if cfg is not None else None, n[0],
+                        name if name is not None else (cfg or {}).get("name")))
+            return i
+        put(None, {"name": "Gateway", "tagType": "Folder"}, provider=1)
+        types = put(None, None)                                  # the _types_ root has no config of its own
+        made = {}
+        for t in GW_TYPES:
+            parent = types
+            for part in t.split("/")[:-1]:
+                parent = made.get(part) or made.setdefault(part, put(parent, {"name": part, "tagType": "Folder"}))
+            tid = put(parent, {"name": t.split("/")[-1], "tagType": "UdtType",
+                               "parameters": {"Topic": {"dataType": "String", "value": "[PCS]"}}})
+            put(tid, {"name": "Value", "tagType": "AtomicTag", "valueSource": "opc",
+                      "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s={Topic}{InstanceName}.Value"}})
+        folders = {}
+
+        def inst(folder_name, tag, type_id, topic):
+            f = folders.get(folder_name) or folders.setdefault(folder_name, put(None, {"name": folder_name, "tagType": "Folder"}))
+            return put(f, {"name": tag, "typeId": type_id, "tagType": "UdtInstance",
+                           "parameters": {"Topic": {"dataType": "String", "value": f"[{topic}]"}}})
+        for ctrl, tag, dt, desc, limits, pid in DEVICES:
+            if tag in GW_MISSING:
+                continue
+            i = inst(GW_FOLDER[pid], tag, GW_WRONG_UDT.get(tag, udt[dt]), ctrl.split("_")[-1])
+            if tag == "PIT_5101":
+                put(i, {"value": "Feed sep pressure (as typed in the gateway)"}, name="Description")
+        for f, tag, t in GW_EXTRA:
+            inst(f, tag, t, "PCS")
+        inst("Old", "PIT_5101", "AI", "PCS")                      # the same tag twice
+        inst("PCS IO", "Rack1_Slot3", "Modules/AI_MOD_8", "PCS")
+        db.commit()
+        db.close()
+
+        def window(tags, extra=""):
+            body = "".join(f'<c cls="com.demo.TemplateHolder"><c-comm><r2dd>10;20;80;40</r2dd><str>{t.split("/")[-1]}</str>'
+                           f'</c-comm><str>[default]{t}</str></c>' for t in tags)
+            return f'<objects><arraylist><c cls="com.demo.Window">{body}{extra}</c></arraylist></objects>'.encode("utf8")
+        fs = [f"Feed Separator/{d[1]}" for d in DEVICES if GW_FOLDER.get(d[5]) == "Feed Separator" and d[1] not in GW_MISSING]
+        with zipfile.ZipFile(os.path.join(folder, name), "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("backupinfo.xml", "<gateway-backup><version>8.1.99.0</version><timestamp>2026-01-01 00:00:00"
+                                         "</timestamp><edition>standard</edition></gateway-backup>")
+            z.write(dbp, "db_backup_sqlite.idb")
+            base = "projects/Demo/com.inductiveautomation.vision/windows/"
+            z.writestr("projects/Demo/project.json", "{}")
+            z.writestr(base + "Process/Feed Separator/window.bin",
+                       gzip.compress(window(fs + ["Feed Separator/TT_5199"],
+                                            "<str>[default]Feed Separator/XX_0000/Value</str>"
+                                            "<str>Process/Product Storage</str>")))
+            z.writestr(base + "Process/Feed Separator/resource.json", "{}")
+            # the other window format: not compressed, strings with a length in front
+            z.writestr(base + "Process/Product Storage/window.bin",
+                       b"\x00\x05Label\x00\x26[default]Product Storage Tank/LIT_5302\x00\x08PIT_5301\x00\x03end")
+            z.writestr("projects/Demo/com.inductiveautomation.perspective/views/Overview/view.json",
+                       json.dumps({"root": {"children": [{"props": {"path": "[default]Cooling Water System/P_5403"}}]}}))
+
+
+def make_iolist_pdf(folder, name="Demo IO List.pdf"):
+    """The IO list as a company would print it to pdf: a ruled table, the
+    heading row repeated on each page. Drawn with PyMuPDF."""
+    import pymupdf
+    widths = [70, 150, 80, 60, 40, 36, 36, 36, 44, 28, 28, 28, 28]
+    doc = pymupdf.open()
+    rows = [list(r) for r in IO_ROWS]
+    per_page = 18
+    for start in range(0, len(rows), per_page):
+        page = doc.new_page(width=792, height=612)
+        page.insert_text((40, 40), "DEMO PLANT  INSTRUMENT AND IO LIST  (invented test data)", fontsize=10)
+        y = 60
+        for r in [IO_HEADER] + rows[start:start + per_page]:
+            x = 30
+            for w, v in zip(widths, r):
+                page.draw_rect(pymupdf.Rect(x, y, x + w, y + 22), width=0.5)
+                text = "" if v is None else str(v)
+                if r is not IO_HEADER and v is not None and r.index(v) == 2 and text:
+                    text = DRAWING + text
+                page.insert_textbox(pymupdf.Rect(x + 2, y + 2, x + w - 1, y + 21), text, fontsize=5)
+                x += w
+            y += 22
+    doc.save(os.path.join(folder, name))
+    doc.close()
+
+
 def main():
     os.makedirs(FIXTURES, exist_ok=True)
     make_l5x("DEMO_PCS")

@@ -64,3 +64,20 @@ LICENCE
 - When no IO list drawing number fits pid_regex, the pattern is taken from the IO list drawing numbers.
 - Both only happen when the configured settings match nothing, so a job that already works is not touched. What was worked out is logged and saved into hmibuild_config.json, also when that file already existed with settings that matched nothing.
 - The tag-drawing IO layout reads every sheet that has its heading row.
+
+1.2.0 - UPGRADE / MOD WORKBOOK (requested by the owner; a feature, so outside the original "no new features" rule)
+- The window has two tabs sharing one log. One build at a time, whichever tab started it.
+- The upgrade build needs a .gwbk; the newest is used when there are several. The L5X is optional there.
+- The upgrade build reuses the ordinary readers and placement and writes only <project>_Upgrade_Workbook.xlsx. It does not write or alter the screen plan.
+- Categories: New, HMI only, Modify, Demo, No change, Not compared. Matching is by tag name. Re-use and Hold need a person and were left out.
+- Modify is raised only for a different UDT or topic. Range, description and alarm limits are shown, not compared.
+- A gateway tag is called Demo only when its controller's export (or, with no export, an IO list) is in the folder; otherwise Not compared.
+- IO list points that belong to a motor or valve (run status, start, limit switches) are counted in one finding, not listed as New.
+- With a gateway present, the UDT for a PLC data type not in udt_map is taken from the gateway's own tags (majority of name matches, at least two).
+- Window use is found by searching window text for tag paths and unique tag names; compressed and uncompressed Vision windows and Perspective view.json are read the same way. Bindings are not parsed.
+- The suggested folder and window for a new tag come from the tags on the same P&ID, then the same loop number.
+- The backup's database is copied to a temp folder, read, and deleted. User, password and secret tables are never queried; a test puts a marker in a user table and checks it reaches no sheet.
+- Ignition 8.3 (configuration files instead of a database) is read from the described layout. No real 8.3 backup was available; the Summary says so when one is read.
+- Typed-in cells (yellow) are carried over by key column; rows that vanish are kept on "Carried Over, No Row".
+- IO list as pdf: used only when no xlsx IO list is found; tables come from PyMuPDF find_tables. Scans are not read (no OCR of tables).
+- The test gateway backup and pdf IO list are invented and written to a temp folder at test time; .gwbk stays blocked by .gitignore.
