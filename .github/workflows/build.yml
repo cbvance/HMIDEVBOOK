@@ -1,0 +1,123 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install requirements
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb tesseract-ocr python3-tk
+          python -m pip install -r requirements.txt
+      - name: Tests
+        env:
+          HMIDEVBOOK_REQUIRE_GUI: "1"
+        run: xvfb-run -a python tests/test_hmidevbook.py
+
+  windows:
+    name: Tests and portable build (Windows)
+    runs-on: windows-latest
+    env:
+      PYTHON: python
+      REQUIRE_TESSERACT: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install requirements
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Install Tesseract (to bundle)
+        run: choco install tesseract -y --no-progress
+      - name: Tests
+        run: python tests\test_hmidevbook.py
+      - name: Build the exe and the zip
+        shell: cmd
+        run: call build_windows.bat
+      - name: Smoke test the built exe (no console, folder argument)
+        run: python tests\test_hmidevbook.py --exe dist\HMIDEVBOOK\HMIDEVBOOK.exe
+      - name: Check the zip
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\HMIDEVBOOK-*-win64.zip
+          if (-not $zip) { throw "no zip was built" }
+          Expand-Archive $zip.FullName -DestinationPath unzipped
+          foreach ($f in "HMIDEVBOOK.exe", "USER-GUIDE.txt", "tesseract\tesseract.exe",
+                         "tesseract\tessdata\eng.traineddata", "tesseract\LICENSE.txt") {
+            if (-not (Test-Path "unzipped\$f")) { throw "$f is not in the zip" }
+          }
+          "{0}  {1:N1} MB  SHA256 {2}" -f $zip.Name, ($zip.Length / 1MB), (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HMIDEVBOOK-win64
+          path: dist/HMIDEVBOOK-*-win64.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: HMIDEVBOOK-win64
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ZIP="HMIDEVBOOK-${VER}-win64.zip"
+          # the tag must match VERSION in hmidevbook.py, or the zip has another name
+          test -f "dist/$ZIP" || { echo "dist/$ZIP not found: tag and VERSION differ"; ls dist; exit 1; }
+          SHA=$(sha256sum "dist/$ZIP" | cut -d' ' -f1)
+          {
+            echo "Portable Windows build. Download the zip, unzip it anywhere, double-click HMIDEVBOOK.exe."
+            echo "No installer, no Python, no admin rights. Read USER-GUIDE.txt inside the zip first."
+            echo
+            echo '```'
+            echo "SHA256  $SHA  $ZIP"
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "dist/$ZIP" --title "HMIDEVBOOK $VER" --notes-file notes.md
+
+  verify-release:
+    name: Download the release and run it (clean Windows)
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install what the checking script needs
+        run: python -m pip install -r requirements.txt
+      - name: Download and unzip the release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern "HMIDEVBOOK-*-win64.zip" --dir rel
+          $zip = Get-ChildItem rel\*.zip
+          "SHA256 {0}  {1}" -f (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower(), $zip.Name
+          Expand-Archive $zip.FullName -DestinationPath rel\app
+      - name: Run the released exe on the fixtures
+        run: python tests\test_hmidevbook.py --exe rel\app\HMIDEVBOOK.exe

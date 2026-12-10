@@ -1,0 +1,26 @@
+# No client or job material in this repository, ever.
+*.L5X
+*.l5x
+*.gwbk
+*.pdf
+*.xlsx
+*.xlsm
+*.ACD
+*.ocr.json
+hmi_build/
+
+# The invented test plant is the only exception (sources only, never outputs).
+!tests/fixtures/*.L5X
+!tests/fixtures/*.xlsx
+!tests/fixtures/*.pdf
+
+# Build output and local files
+*.zip
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.venv/
+venv/
+REPORT.txt

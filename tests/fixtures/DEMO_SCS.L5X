@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="DEMO_SCS" TargetType="Controller" ContainsContext="false" ExportDate="Thu Jan 01 00:00:00 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Target" Name="DEMO_SCS" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Description>
+<![CDATA[Demo Plant - invented test data, not a real controller]]>
+</Description>
+<DataTypes>
+<DataType Name="AI" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="DI" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="DOut" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="Trip_16" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="Vlv" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+</DataTypes>
+<Modules>
+<Module Name="Local" CatalogNumber="1756-L83E" ParentModule="Local"/>
+</Modules>
+<Tags>
+<Tag Name="PIT_5107" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Pressure Trip Transmitter]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="300.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="250.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="275.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LSLL_5108" TagType="Base" DataType="DI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Level Low Low]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="SDV_5109" TagType="Base" DataType="Vlv" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Inlet Shutdown Valve]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="Vlv">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="P5101_Trip1" TagType="Base" DataType="Trip_16" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Pump A Trips]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="Trip_16">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="SDV5109_Trip1" TagType="Base" DataType="Trip_16" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Inlet Shutdown Valve Trips]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="Trip_16">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="PIT_5601" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Flare Knockout Drum Pressure]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="50.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="30.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="40.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LIT_5602" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Flare Knockout Drum Level]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="100.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="10.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="70.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="85.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="GD_5701" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Process Area Gas Detector]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="100.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="20.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="40.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="FD_5702" TagType="Base" DataType="DI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Process Area Flame Detector]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="HS_5703" TagType="Base" DataType="DI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[ESD Pushbutton Control Room]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="XA_5704" TagType="Base" DataType="DOut" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[ESD Horn]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DOut">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="Rack1_Slot2" TagType="Base" DataType="DI_MOD_16" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Rack 1 Slot 2 discrete input module]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI_MOD_16">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="First_Scan" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[First scan bit]]>
+</Description>
+<Data Format="Decorated">
+<DataValue DataType="DINT" Radix="Decimal" Value="0"/>
+</Data>
+</Tag>
+</Tags>
+<Programs>
+<Program Name="MainProgram" MainRoutineName="MainRoutine">
+<Tags>
+
+</Tags>
+<Routines>
+<Routine Name="MainRoutine" Type="RLL"/>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>

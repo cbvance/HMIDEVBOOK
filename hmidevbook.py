@@ -1,0 +1,1424 @@
+#!/usr/bin/env python3
+"""
+HMIDEVBOOK - HMI Build Workbook generator.
+
+Point it at a project folder that holds:
+  - one or more Studio 5000 exports (*.L5X)
+  - the IO list (xlsx with an "Instrument Tag" column)
+  - the cause and effect matrix (xlsx with a "FIELD DEVICE" column)
+  - the P&ID set (pdf, optional; text layer or Tesseract OCR)
+
+It writes into <folder>/hmi_build/:
+  - <project>_HMI_Build_Workbook.xlsx
+  - <project>_ignition_tags.json   (tag import: one folder per screen)
+  - screen_plan.xlsx               (edit this, run again)
+
+No gateway backup is read. No network is used.
+
+The log of every run is also written to <folder>/hmi_build/hmidevbook.log.
+
+Usage:
+  python hmidevbook.py                 opens the window
+  python hmidevbook.py <folder>        builds without the window
+  python hmidevbook.py <folder> --no-ocr
+  python hmidevbook.py --version
+"""
+import collections
+import difflib
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import warnings
+import xml.etree.ElementTree as ET
+
+APP = "HMIDEVBOOK"
+VERSION = "1.0.0"         # the one place the version is kept
+LOG_NAME = "hmidevbook.log"
+
+DEFAULT_CONFIG = {
+    # PLC data type -> Ignition UDT type id. A device is any controller tag
+    # whose data type is listed here.
+    "udt_map": {
+        "AI": "AI", "AO": "AO", "AO_Bias": "AO", "DI": "DI", "DOut": "DO",
+        "PIDi": "PIDi", "MTR": "MTR", "MTR_E300": "MTR E300",
+        "VFD_753": "VFD_753", "Trip_16": "Trip_16", "Vlv": "Vlv",
+        "FireDetec": "FireDetect",
+    },
+    # PLC data type -> module UDT (shown on the controller IO screen)
+    "module_map": {
+        "AI_MOD_8": "Modules/AI_MOD_8", "AO_MOD_8": "Modules/AO_MOD_8",
+        "DI_MOD_16": "Modules/DI_MOD_16", "DO_MOD_16": "Modules/DO_MOD_16",
+        "RTD_MOD_4": "Modules/RTD_MOD_4",
+    },
+    # Tags whose names match any of these are left out (test and help tags).
+    "ignore_tags": [r"^Help_", r"^(AI|AO|DI|DO|MTR|MTR_E300|PIDi|Trip_16|Vlv|VFD)_\d\d$"],
+    # Controller name -> topic. Blank means: text after the last underscore.
+    "topics": {},
+    # How a P&ID sheet number looks in any of the documents.
+    "pid_regex": r"PD-?\s?(\d{3}[A-Z]?)",
+    "pid_prefix": "PD",
+    # Instrument prefixes treated as the same point.
+    "aliases": {"PIT": "PT", "TT": "TE", "TIT": "TE", "LIT": "LT", "FIT": "FT",
+                "PDIT": "PDT", "AIT": "AT", "AE": "AT"},
+    "equipment_types": {
+        "P": "Pump", "V": "Vessel", "TK": "Storage Tank", "E": "Exchanger",
+        "AC": "Air Cooler", "AG": "Auger", "CV": "Conveyor", "C": "Compressor",
+        "F": "Filter", "HT": "Heater", "T": "Tower", "MX": "Mixer",
+        "CT": "Centrifuge", "DY": "Dryer", "CR": "Crusher", "FL": "Flare",
+        "BL": "Blower", "Z": "Package", "PKG": "Package", "VC": "Vapor Combustor",
+        "ED": "Expansion Tank", "CP": "Pump Package", "PK": "Package", "LD": "Loading System",
+    },
+    "standard_screens": ["Main Menu", "IO Networks", "Trend", "Alarms"],
+    "ocr_dpi": 200,
+}
+
+UDT_ORDER = ["MTR", "MTR E300", "VFD_753", "Vlv", "PIDi", "AO", "AI", "DI", "DO",
+             "Trip_16", "FireDetect"]
+
+
+# --------------------------------------------------------------------------
+# small helpers
+# --------------------------------------------------------------------------
+def key(s):
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+
+
+def clean(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def num(v):
+    try:
+        if v is None or v == "":
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def say_console(s):
+    """print, but never fail: a windowed exe has no console at all."""
+    try:
+        print(s, flush=True)
+    except Exception:
+        pass
+
+
+class Log:
+    def __init__(self, sink=None):
+        self.sink = sink or say_console
+        self.lines = []
+
+    def __call__(self, s):
+        self.lines.append(s)
+        self.sink(s)
+
+
+def split_tag(k):
+    """FIC1270B1 -> ('FIC', '1270', 'B1')"""
+    m = re.match(r"^([A-Z]+?)(\d{2,4})([A-Z]\d?)?$", k)
+    return m.groups(default="") if m else None
+
+
+def expand_tags(text):
+    """One messy cell -> list of tag keys.
+    'XA-5125 & XA-5126', 'XY-5120 A-D', 'TE - 5340E/F', 'XC-5000 (SOV-5000)',
+    'P-7020/21', 'C-5630 A/B'."""
+    out = []
+    text = str(text or "").upper()
+    parts = re.split(r"[&,;\n()]|\bAND\b", text)
+    for p in parts:
+        p = p.strip()
+        if not p or "FUTURE" in p:
+            continue
+        m = re.match(r"^([A-Z]{1,5})\s*[-_ ]?\s*(\d{2,4})\s*(.*)$", p)
+        if not m:
+            continue
+        pre, n, rest = m.group(1), m.group(2), re.sub(r"\s+", "", m.group(3))
+        rest = rest.replace("-", "~") if re.fullmatch(r"[A-Z]-[A-Z]", rest) else rest
+        if rest == "":
+            out.append(pre + n)
+        elif re.fullmatch(r"[A-Z]\d?", rest):
+            out.append(pre + n + rest)
+        elif re.fullmatch(r"[A-Z]~[A-Z]", rest):
+            for c in range(ord(rest[0]), ord(rest[2]) + 1):
+                out.append(pre + n + chr(c))
+            out.append(pre + n)
+        elif re.fullmatch(r"[A-Z](/[A-Z])+", rest):
+            for c in rest.split("/"):
+                out.append(pre + n + c)
+            out.append(pre + n)
+        elif re.fullmatch(r"(/\d{1,4}[A-Z]?)+", rest):
+            out.append(pre + n)
+            for c in rest.strip("/").split("/"):
+                d = re.match(r"\d+", c).group(0)
+                out.append(pre + n[: len(n) - len(d)] + c if len(d) < len(n) else pre + c)
+        elif re.fullmatch(r"[A-Z]\d?/.*", rest):
+            out.append(pre + n + rest.split("/")[0])
+        else:
+            out.append(pre + n)
+    seen, res = set(), []
+    for o in out:
+        if o not in seen:
+            seen.add(o)
+            res.append(o)
+    return res
+
+
+# --------------------------------------------------------------------------
+# readers
+# --------------------------------------------------------------------------
+LIMIT_MEMBERS = ("EUMin", "EUMax", "LLLimit", "LLimit", "HLimit", "HHLimit")
+
+
+def read_l5x(path, cfg, log):
+    """Controller-scope tags with data type, description and limits."""
+    tags, stack, ctrl = [], [], None
+    cur = None
+    for ev, el in ET.iterparse(path, events=("start", "end")):
+        if ev == "start":
+            stack.append(el.tag)
+            if el.tag == "Controller" and ctrl is None:
+                ctrl = el.get("Name")
+            if el.tag == "Tag" and stack[-3:-1] == ["Controller", "Tags"]:
+                cur = el
+            continue
+        stack.pop()
+        if el is cur:
+            d = el.find("Description")
+            t = {"name": el.get("Name"), "dt": el.get("DataType") or "",
+                 "desc": (d.text or "").strip() if d is not None else ""}
+            for m in el.iter("DataValueMember"):
+                if m.get("Name") in LIMIT_MEMBERS and m.get("Name") not in t:
+                    t[m.get("Name")] = num(m.get("Value"))
+            tags.append(t)
+            cur = None
+            el.clear()
+        elif cur is None and el.tag in ("Program", "AddOnInstructionDefinition", "Module", "DataType"):
+            el.clear()
+    topic = cfg["topics"].get(ctrl) or (ctrl or "PLC").split("_")[-1]
+    log(f"  {os.path.basename(path)}: controller {ctrl}, topic [{topic}], {len(tags)} controller tags")
+    return {"controller": ctrl, "topic": topic, "tags": tags, "file": os.path.basename(path)}
+
+
+def _sheet_rows(ws, limit=None):
+    for i, r in enumerate(ws.iter_rows(values_only=True)):
+        if limit and i >= limit:
+            break
+        yield list(r)
+
+
+def classify_xlsx(path):
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    except Exception:
+        return None, None
+    best = (None, None, 0)
+    for ws in wb.worksheets:
+        for i, r in enumerate(_sheet_rows(ws, 15)):
+            cells = [clean(c).upper() for c in r if c is not None]
+            if "FIELD DEVICE" in cells:
+                wb.close()
+                return "ce", ws.title
+            if "INSTRUMENT TAG" in cells and any(c in ("P&ID", "P&ID NO", "PID") for c in cells):
+                n = ws.max_row or 0
+                # prefer the master / first full list
+                score = n + (100000 if "MASTER" in ws.title.upper() else 0)
+                if score > best[2]:
+                    best = ("io", ws.title, score)
+    wb.close()
+    return best[0], best[1]
+
+
+IO_COLS = {
+    "tag": ["INSTRUMENT TAG", "TAG"], "desc": ["DESCRIPTION"], "pid": ["P&ID", "P&ID NO", "PID"],
+    "equip": ["EQUIPMENT"], "system": ["CONTROL SYSTEM", "SYSTEM"], "iotype": ["I/O TYPE", "IO TYPE"],
+    "rectype": ["RECORD TYPE"], "status": ["ASSIGNMENT STATUS"], "addr": ["PLC ADDRESS / INTERFACE", "PLC ADDRESS"],
+    "eumin": ["EU MIN"], "eumax": ["EU MAX"], "units": ["EU UNITS", "UNITS"],
+    "ll": ["LL"], "l": ["L"], "h": ["H"], "hh": ["HH"], "loc": ["LOCATION"], "notes": ["NOTES"],
+}
+
+
+def read_iolist(path, sheet, cfg, log):
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    ws = wb[sheet]
+    rows = list(_sheet_rows(ws))
+    wb.close()
+    h = next(i for i, r in enumerate(rows[:15]) if "INSTRUMENT TAG" in [clean(c).upper() for c in r])
+    hdr = [clean(c).upper() for c in rows[h]]
+    col = {}
+    for k, names in IO_COLS.items():
+        for n in names:
+            if n in hdr:
+                col[k] = hdr.index(n)
+                break
+    out = []
+    for r in rows[h + 1:]:
+        g = lambda k: r[col[k]] if k in col and col[k] < len(r) else None
+        tag = clean(g("tag"))
+        if not tag or tag == "0" or tag.upper() == "SPARE":
+            continue
+        out.append({"tag": tag, "key": key(tag), "desc": clean(g("desc")), "pid": pid_of(g("pid"), cfg),
+                    "equip": clean(g("equip")), "system": clean(g("system")), "iotype": clean(g("iotype")),
+                    "rectype": clean(g("rectype")), "addr": clean(g("addr")),
+                    "eumin": num(g("eumin")), "eumax": num(g("eumax")), "units": clean(g("units")),
+                    "ll": num(g("ll")), "l": num(g("l")), "h": num(g("h")), "hh": num(g("hh"))})
+    log(f"  {os.path.basename(path)} [{sheet}]: {len(out)} IO list points")
+    return out
+
+
+def pid_of(v, cfg):
+    """Any P&ID reference -> 'PD106A'. Bare '106A' (C&E style) is accepted."""
+    s = clean(v).upper()
+    if not s or s in ("0", "NONE"):
+        return ""
+    m = re.search(cfg["pid_regex"], s)
+    if m:
+        return cfg["pid_prefix"] + m.group(1)
+    m = re.match(r"^(\d{3}[A-Z]?)\b", s)
+    return cfg["pid_prefix"] + m.group(1) if m else ""
+
+
+def read_ce(path, sheet, cfg, log):
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    ws = wb[sheet]
+    rows = list(_sheet_rows(ws))
+    wb.close()
+    h = next(i for i, r in enumerate(rows[:20]) if "FIELD DEVICE" in [clean(c).upper() for c in r])
+    hdr = [clean(c).upper() for c in rows[h]]
+    c_dev = hdr.index("FIELD DEVICE")
+    c_crit = hdr.index("CRITERION") if "CRITERION" in hdr else c_dev + 1
+    c_desc = hdr.index("DESCRIPTION") if "DESCRIPTION" in hdr else c_dev + 2
+
+    def find_above(label):
+        for up in range(1, 4):
+            rr = [clean(c).upper() for c in rows[h - up]] if h - up >= 0 else []
+            if label in rr:
+                return rr.index(label), h - up
+        return None, None
+    c_timer, _ = find_above("TIMER")
+    c_pid, r_pid = find_above("P&ID")
+    c_sys, r_sys = find_above("SYSTEM")
+    first_eff = max(x for x in (c_desc, c_timer or 0, c_pid or 0, c_sys or 0)) + 1
+    effects = []
+    for c in range(first_eff, len(rows[h])):
+        t = clean(rows[h][c])
+        if not t:
+            continue
+        g = lambda rr: clean(rows[rr][c]) if rr is not None and 0 <= rr < len(rows) and c < len(rows[rr]) else ""
+        effects.append({"col": c, "tag": t, "keys": expand_tags(t), "pid": pid_of(g(h - 2), cfg),
+                        "system": g(h - 1), "desc": g(h - 3)})
+    causes, group = [], ""
+    for r in rows[h + 1:]:
+        dev = clean(r[c_dev]) if c_dev < len(r) else ""
+        if not dev:
+            if r and clean(r[0]) and not any(clean(x) for x in r[1:8]):
+                group = clean(r[0])
+            continue
+        acts = {}
+        for e in effects:
+            v = clean(r[e["col"]]) if e["col"] < len(r) else ""
+            if v:
+                acts[e["col"]] = v
+        causes.append({"tag": dev, "keys": expand_tags(dev), "crit": clean(r[c_crit]), "desc": clean(r[c_desc]),
+                       "timer": clean(r[c_timer]) if c_timer is not None else "",
+                       "pid": pid_of(r[c_pid], cfg) if c_pid is not None else "",
+                       "system": clean(r[c_sys]) if c_sys is not None else "", "group": group, "acts": acts})
+    log(f"  {os.path.basename(path)} [{sheet}]: {len(causes)} causes, {len(effects)} effects")
+    return {"causes": causes, "effects": effects}
+
+
+# ---- P&ID -----------------------------------------------------------------
+def tesseract_env(tess):
+    """A Tesseract that carries its own language data (the copy bundled beside
+    the exe does) is pointed at it. Otherwise the environment is left alone."""
+    td = os.path.join(os.path.dirname(os.path.abspath(tess)), "tessdata")
+    if os.path.isfile(os.path.join(td, "eng.traineddata")):
+        env = dict(os.environ)
+        env["TESSDATA_PREFIX"] = td
+        return env
+    return None
+
+
+def find_tesseract():
+    p = shutil.which("tesseract")
+    if p:
+        return p
+    here = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    for c in (os.path.join(here, "tesseract", "tesseract.exe"),
+              r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+              r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"):
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def _group_lines(words):
+    """words: (x0,y0,x1,y1,text,groupkey) -> lines [x0,y0,x1,y1,text]"""
+    g = collections.OrderedDict()
+    for x0, y0, x1, y1, t, k in words:
+        if not t.strip():
+            continue
+        if k not in g:
+            g[k] = [x0, y0, x1, y1, t]
+        else:
+            a = g[k]
+            a[0], a[1], a[2], a[3] = min(a[0], x0), min(a[1], y0), max(a[2], x1), max(a[3], y1)
+            a[4] += " " + t
+    return list(g.values())
+
+
+def read_pid_pages(path, cfg, log, use_ocr=True):
+    """Per page: {'w','h','lines':[[x0,y0,x1,y1,text],...]} in page fractions."""
+    try:
+        import pymupdf as fitz      # PyMuPDF 1.24.3 and later
+    except ImportError:
+        try:
+            import fitz             # older PyMuPDF
+        except ImportError:
+            log("  P&ID skipped: PyMuPDF is not installed")
+            return []
+    cache = path + ".ocr.json"
+    if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(path):
+        log(f"  {os.path.basename(path)}: using saved text ({os.path.basename(cache)})")
+        with open(cache, encoding="utf8") as f:
+            return json.load(f)
+    doc = fitz.open(path)
+    pages, tess, need_ocr, ocr_failed = [], None, False, False
+    for pno, page in enumerate(doc):
+        w, h = page.rect.width, page.rect.height
+        words = [(a / w, b / h, c / w, d / h, t, (bn, ln)) for a, b, c, d, t, bn, ln, wn in page.get_text("words")]
+        if len(words) >= 20:
+            pages.append({"lines": _group_lines(words)})
+            continue
+        need_ocr = True
+        if not use_ocr:
+            pages.append({"lines": []})
+            continue
+        if tess is None:
+            tess = find_tesseract() or False
+            if not tess:
+                log("  The P&ID is a drawing with no text in it, and the Tesseract text reader")
+                log("  was not found on this computer. The P&ID is skipped; screens come from")
+                log("  the P&ID numbers in the IO list and C&E. The build carries on.")
+            else:
+                log(f"  P&ID has no text layer, reading it with Tesseract: {tess}")
+        if not tess:
+            pages.append({"lines": []})
+            continue
+        if pno == 0 or (pno + 1) % 10 == 0:
+            log(f"  reading drawing text, sheet {pno + 1} of {len(doc)} ...")
+        pix = page.get_pixmap(dpi=cfg["ocr_dpi"], colorspace=fitz.csGRAY)
+        with tempfile.TemporaryDirectory() as td:
+            png = os.path.join(td, "p.png")
+            pix.save(png)
+            kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+            try:
+                # tessedit_create_tsv is what the "tsv" config file sets; asking for it
+                # directly means the bundled copy needs no tessdata/configs folder.
+                r = subprocess.run([tess, png, "stdout", "--psm", "11", "-c", "tessedit_create_tsv=1"],
+                                   capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
+                                   env=tesseract_env(tess), **kw)
+                out, err, rc = r.stdout, r.stderr, r.returncode
+            except (OSError, subprocess.TimeoutExpired) as e:
+                out, err, rc = b"", str(e).encode("utf8", "replace"), -1
+        if rc != 0 and not ocr_failed:
+            ocr_failed = True
+            why = clean(err.decode("utf8", "replace"))[:200]
+            log(f"  Tesseract could not read sheet {pno + 1} (exit code {rc}): {why}")
+        words = []
+        for ln in out.decode("utf8", "replace").splitlines()[1:]:
+            f = ln.split("\t")
+            if len(f) < 12 or f[0] != "5":
+                continue
+            try:
+                x, y, ww, hh = (int(f[6]), int(f[7]), int(f[8]), int(f[9]))
+            except ValueError:
+                continue
+            words.append((x / pix.width, y / pix.height, (x + ww) / pix.width, (y + hh) / pix.height,
+                          f[11], (f[2], f[3], f[4])))
+        pages.append({"lines": _group_lines(words)})
+    doc.close()
+    if any(p["lines"] for p in pages):
+        try:
+            with open(cache, "w", encoding="utf8") as f:
+                json.dump(pages, f)
+        except OSError:
+            pass
+    return pages
+
+
+EQ_RE = re.compile(r"^([A-Z]{1,4})\s?-\s?(\d{3,4}[A-Z]?)((\s*/\s*[A-Z]{0,4}-?\d{0,4}[A-Z]?)*|\s+[A-Z]/[A-Z])$")
+NOT_NAME = re.compile(r"^(ON\s*/\s*OFF|RUN|STATUS|NOTE|SKID|TO |FROM |SEE |BY |TYP|FUTURE|\d)", re.I)
+
+
+def parse_pid(pages, cfg, log):
+    """-> sheets {pid: {'page','title','skid'}}, equipment [{tag,name,pid,...}]"""
+    pre = cfg["pid_prefix"]
+    full = re.compile(r"[A-Z0-9/]+-[A-Z]{1,4}-?" + cfg["pid_regex"] + r"(?![0-9])")
+
+    def fm(text):       # drawing fonts read with odd dashes: normalise, then match
+        t = re.sub(r"\s*-+\s*", "-", re.sub(r"[\u2010-\u2015_~]", "-", text.upper()))
+        return full.search(t), t
+    sheets, equipment, index_titles = collections.OrderedDict(), [], {}
+    page_nums, page_guess = [], []
+    for pg in pages:
+        nums = [(l,) + fm(l[4]) for l in pg["lines"]]
+        nums = [(l, m, t) for l, m, t in nums if m]
+        page_nums.append(nums)
+        if len(nums) >= 10:         # the drawing index
+            for l, m, t in nums:
+                pid = pre + m.group(1)
+                rest = t[m.end():].strip(" .|")
+                if len(rest) > 3 and re.search(r"[A-Z]{3}", rest):
+                    index_titles.setdefault(pid, rest)
+                    continue
+                yc = (l[1] + l[3]) / 2
+                cand = [o for o in pg["lines"] if o is not l and o[0] >= l[2] - 0.005 and o[0] - l[2] < 0.25
+                        and abs((o[1] + o[3]) / 2 - yc) < 0.008 and not fm(o[4])[0]
+                        and re.search(r"[A-Za-z]{3}", o[4])]
+                index_titles.setdefault(pid, min(cand, key=lambda o: o[0])[4].strip(" .|") if cand else "")
+        tb = [(l, m) for l, m, t in nums if l[1] > 0.8 and l[0] > 0.6]
+        if tb:
+            page_guess.append(pre + max(tb, key=lambda x: x[0][1] + x[0][0])[1].group(1))
+        else:                           # unreadable number: keep the rough read for matching
+            rough = [re.search(pre + r"(\d{3,6}[A-Z]?)\s*$", fm(l[4])[1]) for l in pg["lines"] if l[1] > 0.8 and l[0] > 0.6]
+            rough = [r for r in rough if r]
+            page_guess.append(pre + rough[-1].group(1) if rough else None)
+    order = sorted(index_titles, key=pid_sort)
+    if order:
+        # Title block reads can be wrong (3 read as 5 and so on). Sheets run in
+        # index order, so line the page reads up against the index as a whole.
+        def sim(g, o):
+            if g is None:
+                return 0
+            if g == o:
+                return 3
+            if g[-1].isalpha() != o[-1].isalpha() or (g[-1].isalpha() and g[-1] != o[-1]):
+                return -3
+            if len(g) == len(o) and sum(1 for x, y in zip(g, o) if x != y) == 1:
+                return 1
+            return 1 if difflib.SequenceMatcher(None, g, o).ratio() >= 0.72 else -3
+        n, m = len(page_guess), len(order)
+        S = [[0] * (m + 1) for _ in range(n + 1)]
+        for i in range(1, n + 1):
+            S[i][0] = -i
+        for j in range(1, m + 1):
+            S[0][j] = -j
+        for i in range(1, n + 1):
+            for j in range(1, m + 1):
+                S[i][j] = max(S[i - 1][j - 1] + sim(page_guess[i - 1], order[j - 1]), S[i - 1][j] - 1, S[i][j - 1] - 1)
+        page_pid, i, j = [None] * n, n, m
+        while i > 0 and j > 0:
+            if S[i][j] == S[i - 1][j - 1] + sim(page_guess[i - 1], order[j - 1]):
+                page_pid[i - 1] = order[j - 1]
+                i, j = i - 1, j - 1
+            elif S[i][j] == S[i - 1][j] - 1:
+                i -= 1
+            else:
+                j -= 1
+        for p in range(n):              # a sheet the index does not list keeps its own read
+            if page_pid[p] is None and page_guess[p] and page_guess[p] not in page_pid \
+                    and re.fullmatch(pre + r"\d{3}[A-Z]?", page_guess[p]):
+                page_pid[p] = page_guess[p]
+        fixed = sum(1 for a, b in zip(page_pid, page_guess) if a and a != b)
+        if fixed:
+            log(f"  P&ID: {fixed} sheet numbers corrected from the drawing index order")
+    else:
+        page_pid = [g if g and re.fullmatch(pre + r"\d{3}[A-Z]?", g) else None for g in page_guess]
+    for pno, pg in enumerate(pages):
+        lines, nums, pid = pg["lines"], page_nums[pno], page_pid[pno]
+        if not pid or pid in sheets:
+            continue
+        sk = {m.group(1) for l in lines for m in [re.search(r"SKID\s*#\s*(\d+)", l[4].upper())] if m}
+        sheets[pid] = {"page": pno + 1, "title": "", "skid": "Skid #" + sk.pop() if len(sk) == 1 else ""}
+        if len(nums) >= 10 or re.search(r"DELETED|NOT USED|RESERVED", index_titles.get(pid, "").upper()):
+            continue
+        # equipment title blocks: tag line, then centred lines right below it
+        for l in lines:
+            t = l[4].strip().upper()
+            m = EQ_RE.match(t)
+            if not m or l[1] > 0.86 or m.group(1) not in cfg["equipment_types"]:
+                continue
+            xc, hgt, yb = (l[0] + l[2]) / 2, l[3] - l[1], l[3]
+            below = []
+            for o in sorted(lines, key=lambda o: o[1]):
+                if o is l or o[1] < yb - hgt * 0.3:
+                    continue
+                if o[1] - yb > max(hgt * 1.6, 0.012):
+                    break
+                if abs((o[0] + o[2]) / 2 - xc) < 0.035 and (o[2] - o[0]) < 0.3:
+                    below.append(o)
+                    yb = o[3]
+            if not below or NOT_NAME.match(below[0][4].strip()) or not re.search(r"[A-Za-z]{3}", below[0][4]):
+                continue
+            name = below[0][4].strip()
+            attrs = [b[4].strip() for b in below[1:] if (":" in b[4] or re.search(r"\d", b[4])) and len(b[4].strip()) > 3]
+            power = next((a.split(":", 1)[1].strip() for a in attrs if a.upper().startswith(("POWER", "MOTOR", "HP"))
+                          and ":" in a), "")
+            notes = "; ".join(a.split(":", 1)[1].strip() if ":" in a else a for a in attrs
+                              if not a.upper().startswith(("POWER", "MOTOR")))
+            keys = expand_tags(t)
+            if re.search(r"\d\s*[A-Z]\s*[/-]\s*[A-Z]$", t):     # 'C-5630 A/B': one line item
+                equipment.append({"tag": re.sub(r"\s+", " ", t), "key": keys[-1], "name": name.title(), "pid": pid,
+                                  "skid": sheets[pid]["skid"], "power": power, "notes": notes})
+                continue
+            base = [k for k in keys]
+            if len(base) > 1:
+                name = re.sub(r"(?i)(pump|filter|auger|fan|tank|cooler)s$", r"\1", name)
+            for i, k in enumerate(base):
+                sp = split_tag(k)
+                tag = f"{sp[0]}-{sp[1]}{sp[2]}" if sp else t
+                nm = name
+                if len(base) > 1 and i < 26 and not re.search(r"\b[A-Z]$", name):
+                    nm = f"{name} {chr(65 + i)}" if not tag[-1].isalpha() else name
+                equipment.append({"tag": tag, "key": k, "name": nm.title(), "pid": pid,
+                                  "skid": sheets[pid]["skid"], "power": power, "notes": notes})
+    for pid, t in index_titles.items():
+        if pid in sheets:
+            sheets[pid]["title"] = t
+        else:
+            sheets[pid] = {"page": None, "title": t, "skid": ""}
+    # de-duplicate equipment (keep first sheet it is titled on)
+    seen, eq = set(), []
+    for e in equipment:
+        if e["key"] not in seen:
+            seen.add(e["key"])
+            eq.append(e)
+    if pages:
+        log(f"  P&ID: {len([s for s in sheets.values() if s['page']])} sheets identified, "
+            f"{len(index_titles)} index titles, {len(eq)} equipment title blocks")
+    return sheets, eq
+
+
+# --------------------------------------------------------------------------
+# the build
+# --------------------------------------------------------------------------
+def pid_sort(p):
+    m = re.search(r"(\d+)([A-Z]?)$", p or "")
+    return (int(m.group(1)), m.group(2)) if m else (99999, "")
+
+
+def camel(s):
+    return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", s) if w)
+
+
+def discover(folder, log):
+    found = {"l5x": [], "io": None, "ce": None, "pdf": []}
+    for fn in sorted(os.listdir(folder)):
+        p = os.path.join(folder, fn)
+        if not os.path.isfile(p) or fn.startswith("~$"):
+            continue
+        low = fn.lower()
+        if low.endswith(".l5x"):
+            found["l5x"].append(p)
+        elif low.endswith((".xlsx", ".xlsm")):
+            kind, sheet = classify_xlsx(p)
+            if kind == "io" and not found["io"]:
+                found["io"] = (p, sheet)
+            elif kind == "ce" and not found["ce"]:
+                found["ce"] = (p, sheet)
+        elif low.endswith(".pdf"):
+            found["pdf"].append(p)
+    pid_named = [p for p in found["pdf"] if re.search(r"p&id|pid|[-_ ]pd", os.path.basename(p).lower())]
+    found["pdf"] = pid_named or found["pdf"]
+    return found
+
+
+def build(folder, log=None, use_ocr=True):
+    warnings.simplefilter("ignore")
+    log = log or Log()
+    if not str(folder or "").strip() or not os.path.isdir(folder):
+        raise RuntimeError(f"Folder not found: {folder or '(none given)'}")
+    folder = os.path.abspath(folder)
+    outdir = os.path.join(folder, "hmi_build")
+    os.makedirs(outdir, exist_ok=True)
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    cfgp = os.path.join(outdir, "hmibuild_config.json")
+    if os.path.exists(cfgp):
+        with open(cfgp, encoding="utf8") as f:
+            cfg.update(json.load(f))
+    else:
+        with open(cfgp, "w", encoding="utf8") as f:
+            json.dump(cfg, f, indent=2)
+
+    log(f"{APP} {VERSION}")
+    log(f"Folder: {folder}")
+    src = discover(folder, log)
+    if not src["l5x"]:
+        raise RuntimeError("No .L5X file found in the folder. The PLC export is required.")
+    log("Reading sources")
+    plcs = [read_l5x(p, cfg, log) for p in src["l5x"]]
+    io = read_iolist(src["io"][0], src["io"][1], cfg, log) if src["io"] else []
+    ce = read_ce(src["ce"][0], src["ce"][1], cfg, log) if src["ce"] else {"causes": [], "effects": []}
+    if not src["io"]:
+        log("  no IO list found (xlsx with an 'Instrument Tag' column)")
+    if not src["ce"]:
+        log("  no C&E found (xlsx with a 'FIELD DEVICE' column)")
+    pages = []
+    for p in src["pdf"]:
+        pages += read_pid_pages(p, cfg, log, use_ocr)
+    sheets, equipment = parse_pid(pages, cfg, log)
+
+    alias = cfg["aliases"]
+
+    def canon(k):
+        sp = split_tag(k)
+        return (alias.get(sp[0], sp[0]) + sp[1] + sp[2]) if sp else k
+
+    # ---- lookup tables ------------------------------------------------
+    by_key, by_canon = {}, {}          # tag key -> (pid, source, io record or None)
+    num_idx = collections.defaultdict(collections.Counter)
+    eq_pid = collections.defaultdict(collections.Counter)
+
+    def learn(k, pid, source, rec=None, weight=1):
+        if not k:
+            return
+        if pid:
+            by_key.setdefault(k, (pid, source, rec))
+            by_canon.setdefault(canon(k), (pid, source, rec))
+            sp = split_tag(k)
+            if sp:
+                num_idx[sp[1] + sp[2]][pid] += weight
+                num_idx[sp[1]][pid] += weight
+        elif rec is not None:
+            by_key.setdefault(k, ("", source, rec))
+    for r in io:
+        learn(r["key"], r["pid"], "IO list", r, 3)
+        for ek in expand_tags(r["equip"]):
+            if r["pid"]:
+                eq_pid[ek][r["pid"]] += 1
+    for c in ce["causes"]:
+        for k in c["keys"]:
+            learn(k, c["pid"], "C&E cause")
+    for e in ce["effects"]:
+        for k in e["keys"]:
+            learn(k, e["pid"], "C&E effect")
+            if e["pid"]:
+                eq_pid[k][e["pid"]] += 2
+    for e in equipment:
+        eq_pid[e["key"]][e["pid"]] += 5
+    io_rec = {r["key"]: r for r in io}
+    io_canon = {}
+    for r in io:
+        io_canon.setdefault(canon(r["key"]), r)
+
+    def top(counter, k=None):
+        if not counter:
+            return ""
+        sp = split_tag(k) if k else None
+        near = num_idx.get(sp[1], {}) if sp else {}
+        return sorted(counter.items(), key=lambda kv: (-kv[1], -near.get(kv[0], 0), pid_sort(kv[0])))[0][0]
+
+    def locate(name, desc):
+        k = key(re.sub(r"_Trip\d+$", "", name, flags=re.I))
+        sp = split_tag(k)
+        hit = by_key.get(k)
+        if hit and hit[0] and hit[1] == "IO list":
+            return hit[0], hit[1]
+        if sp and sp[0] in cfg["equipment_types"]:     # a motor or package named for its equipment
+            for kk in (k, sp[0] + sp[1]):
+                if eq_pid.get(kk):
+                    return top(eq_pid[kk], kk), "equipment tag"
+        for kk, why in ((k, ""), (canon(k), " (alias)")):
+            hit = by_key.get(kk) or by_canon.get(kk)
+            if hit and hit[0]:
+                return hit[0], hit[1] + why
+        if sp and sp[2]:
+            base = sp[0] + sp[1]
+            hit = by_key.get(base) or by_canon.get(canon(base))
+            if hit and hit[0]:
+                return hit[0], hit[1] + " (base tag)"
+        for kk in ([k] + ([sp[0] + sp[1]] if sp else [])):
+            if eq_pid.get(kk):
+                return top(eq_pid[kk], kk), "equipment tag"
+        first = (desc or "").split("\n")[0]
+        for kk in expand_tags(first):
+            for k2 in (kk, (split_tag(kk) or ("", "", ""))[0] + (split_tag(kk) or ("", "", ""))[1]):
+                if eq_pid.get(k2):
+                    return top(eq_pid[k2], k2), "equipment in PLC description"
+        if sp:
+            for n in (sp[1] + sp[2], sp[1]):
+                if num_idx.get(n):
+                    return top(num_idx[n]), "loop number"
+            for kk in expand_tags(first):
+                s2 = split_tag(kk)
+                if s2 and num_idx.get(s2[1]):
+                    return top(num_idx[s2[1]]), "equipment number in PLC description"
+        return "", "not located"
+
+    # ---- devices from the PLC ----------------------------------------
+    ignore = [re.compile(x) for x in cfg["ignore_tags"]]
+    devices, modules, unmapped = [], [], collections.Counter()
+    basic = {"BOOL", "SINT", "INT", "DINT", "LINT", "REAL", "STRING", "TIMER", "COUNTER", "MESSAGE", "CONTROL"}
+    for plc in plcs:
+        for t in plc["tags"]:
+            if any(rx.search(t["name"]) for rx in ignore) or re.fullmatch(re.escape(t["dt"]) + r"_?\d{1,2}", t["name"]):
+                continue
+            if t["dt"] in cfg["module_map"]:
+                modules.append({"name": t["name"], "udt": cfg["module_map"][t["dt"]], "topic": plc["topic"],
+                                "desc": clean(t["desc"])})
+                continue
+            if t["dt"] not in cfg["udt_map"]:
+                if t["dt"] not in basic:
+                    unmapped[t["dt"]] += 1
+                continue
+            pid, why = locate(t["name"], t["desc"])
+            k = key(t["name"])
+            rec = io_rec.get(k) or io_canon.get(canon(k))
+            devices.append({"name": t["name"], "key": k, "udt": cfg["udt_map"][t["dt"]], "dt": t["dt"],
+                            "topic": plc["topic"], "pid": pid, "why": why, "rec": rec,
+                            "desc": (rec["desc"] if rec and rec["desc"] else clean(t["desc"])),
+                            "plc": t})
+    log(f"Devices found in the PLC exports: {len(devices)}  (modules: {len(modules)})")
+
+    # ---- screen plan ---------------------------------------------------
+    used = collections.Counter(d["pid"] for d in devices if d["pid"])
+    all_pids = sorted(set(used) | {p for p, s in sheets.items() if s["page"]} | set(sheets), key=pid_sort)
+    planp = os.path.join(outdir, "screen_plan.xlsx")
+    plan, overrides = {}, {}
+    plan_was_read = os.path.exists(planp)
+    if plan_was_read:
+        plan, overrides = read_plan(planp)
+        log(f"Screen plan read: {os.path.basename(planp)} ({len(set(v['screen'] for v in plan.values() if v['screen']))} screens)")
+    eq_by_pid = collections.defaultdict(list)
+    for e in equipment:
+        eq_by_pid[e["pid"]].append(e)
+    proposed = propose(all_pids, used, sheets, eq_by_pid)
+    for p in all_pids:
+        if p not in plan:
+            plan[p] = proposed[p]
+    for p in plan:
+        v = plan[p]
+        if v["screen"] and not v.get("folder"):
+            v["folder"] = camel(v["screen"])
+        if v["screen"] and not v.get("area"):
+            v["area"] = "Process"
+
+    # ---- assign devices to screens -------------------------------------
+    wild = [(p, s) for p, s in overrides.items() if "*" in p or "?" in p]
+    for d in devices:
+        ov = overrides.get(d["key"]) or next((scr for pat, scr in wild if fnmatch.fnmatchcase(d["name"].upper(), pat)), None)
+        if ov:
+            d["screen"], d["why"] = ov, "tag override in screen plan"
+            d["folder"] = next((v["folder"] for v in plan.values() if v["screen"] == ov), camel(ov))
+            d["area"] = next((v["area"] for v in plan.values() if v["screen"] == ov), "Process")
+        elif d["pid"] and plan.get(d["pid"], {}).get("screen"):
+            v = plan[d["pid"]]
+            d["screen"], d["folder"], d["area"] = v["screen"], v["folder"], v["area"]
+        else:
+            d["screen"], d["folder"], d["area"] = "", "", ""
+
+    # ---- screens ---------------------------------------------------------
+    screens = collections.OrderedDict()
+    for p in sorted(plan, key=pid_sort):
+        v = plan[p]
+        if not v["screen"]:
+            continue
+        s = screens.setdefault(v["screen"], {"name": v["screen"], "area": v["area"], "folder": v["folder"],
+                                             "pids": [], "tags": []})
+        s["pids"].append(p)
+    for d in devices:
+        if d["screen"]:
+            s = screens.setdefault(d["screen"], {"name": d["screen"], "area": d["area"], "folder": d["folder"],
+                                                 "pids": [], "tags": []})
+            s["tags"].append(d)
+    codes, seq = {}, collections.Counter()
+    for s in screens.values():
+        a = s["area"]
+        if a not in codes:
+            w = [x for x in re.split(r"[^A-Za-z0-9]+", a) if x]
+            c = (w[0][0] + (w[1][0] if len(w) > 1 else w[0][1:2])).upper() if w else "PR"
+            while c in codes.values() or c == "M":
+                c = c[0] + chr((ord(c[-1]) - 64) % 26 + 65)
+            codes[a] = c
+        seq[a] += 1
+        s["id"] = f"{codes[a]}-{seq[a]:03d}"
+    std = [{"id": f"M-{i + 1:03d}", "name": n} for i, n in enumerate(
+        cfg["standard_screens"][:2] + [f"{p['topic']} IO" for p in plcs] + cfg["standard_screens"][2:])]
+
+    if not plan_was_read:
+        write_plan(planp, plan, used, sheets)
+        log(f"Screen plan written: {os.path.basename(planp)}  (edit the Screen Name column and run again)")
+
+    project = os.path.commonprefix([p["controller"] or "" for p in plcs]).strip("_ ") or \
+        (plcs[0]["controller"] or "Project")
+    result = {"project": project, "plcs": plcs, "devices": devices, "modules": modules, "screens": screens,
+              "std": std, "plan": plan, "sheets": sheets, "equipment": equipment, "io": io, "ce": ce,
+              "unmapped": unmapped, "cfg": cfg, "num_idx": num_idx, "src": src, "used": used, "eq_pid": eq_pid, "canon": canon}
+    xl = os.path.join(outdir, f"{project}_HMI_Build_Workbook.xlsx")
+    write_workbook(xl, result, log)
+    tj = os.path.join(outdir, f"{project}_ignition_tags.json")
+    write_tags_json(tj, result)
+    placed = sum(1 for d in devices if d["screen"])
+    log(f"Screens: {len(screens)} process, {len(std)} standard")
+    log(f"Devices placed on a screen: {placed} of {len(devices)}")
+    log(f"Workbook: {xl}")
+    log(f"Tag import: {tj}")
+    result["workbook"], result["tags_json"], result["plan_path"] = xl, tj, planp
+    return result
+
+
+def nice(name):
+    """Drawing title -> screen name: 'ESD, FIRE & GAS DETECTION' -> 'ESD Fire and Gas Detection'"""
+    out = []
+    for w in re.sub(r"[,/]", " ", name.replace("&", " and ")).split():
+        u = w.upper()
+        if re.search(r"\d", u):
+            out.append(u)
+        elif u in ("AND", "OF", "THE"):
+            out.append(u.lower())
+        elif len(u) <= 3 and (not re.search(r"[AEIOUY]", u) or re.search(r"\d", u) or u in ("ESD", "VRU", "KOD", "PAM", "HMO")):
+            out.append(u)
+        else:
+            out.append(u.capitalize() if not re.search(r"-", u) else "-".join(x.capitalize() for x in u.split("-")))
+    return " ".join(out).strip(" -") or name
+
+
+def propose(all_pids, used, sheets, eq_by_pid):
+    """First guess at screens, from the drawings alone:
+    lettered sheets (PD106A) join their base sheet, and neighbouring drawings
+    whose titles start the same way (FEED SEPARATOR / FEED SEPARATOR PUMPS) share
+    a screen. Sheets with no devices and no equipment get no screen."""
+    stop = {"AND", "THE", "OF", "SYSTEM", "PACKAGE"}
+
+    def stems(t):
+        return [w[:6] for w in re.findall(r"[A-Z0-9]+", t.upper()) if w not in stop]
+    groups = collections.OrderedDict()
+    for p in all_pids:
+        groups.setdefault(re.sub(r"[A-Z]$", "", p), []).append(p)
+    glist = []
+    for base, ps in groups.items():
+        live = [p for p in ps if used.get(p) or eq_by_pid.get(p)]
+        title = next((sheets[p]["title"] for p in ps if p in sheets and sheets[p]["title"]), "")
+        glist.append({"pids": ps, "live": live, "title": title,
+                      "titles": [sheets[p]["title"] for p in live if p in sheets and sheets[p]["title"]] or [title]})
+    first_count = collections.Counter(stems(g["title"])[0] for g in glist if g["live"] and stems(g["title"]))
+    merged = []
+    for g in glist:
+        if not g["live"]:
+            merged.append({"pids": g["pids"], "live": [], "titles": [g["title"]]})
+            continue
+        g["titles"] = list(dict.fromkeys(g["titles"]))
+        prev = next((m for m in reversed(merged) if m["live"]), None)
+        a, b = stems(g["title"]), stems(prev["titles"][0] if len(prev["pids"]) == len(prev.get("first", prev["pids"])) else prev["titles"][-1]) if prev else []
+        same = a and b and (a[:2] == b[:2] and len(a) >= 2 and len(b) >= 2
+                            or (a[0] == b[0] and first_count[a[0]] <= 4 and (len(a) == 1 or len(b) == 1 or first_count[a[0]] <= 3)))
+        if prev and same and merged[-1] is prev:
+            prev["pids"] += g["pids"]
+            prev["live"] += g["live"]
+            prev["titles"] += g["titles"]
+        else:
+            merged.append({"pids": list(g["pids"]), "live": list(g["live"]), "titles": list(g["titles"])})
+    out = {}
+    for m in merged:
+        ts = [t for t in m["titles"] if t]
+        if len(ts) > 1:
+            words = [re.findall(r"[A-Za-z0-9/&-]+", t) for t in ts]
+            n = 0
+            while all(len(w) > n for w in words) and len({w[n].upper()[:6] for w in words}) == 1:
+                n += 1
+            name = " ".join(words[0][:n]) if n else ts[0]
+        else:
+            name = ts[0] if ts else next((e["name"] for p in m["pids"] for e in eq_by_pid.get(p, [])), m["pids"][0])
+        name = nice(name)
+        for p in m["pids"]:
+            out[p] = {"screen": name if p in m["live"] else "", "area": "", "folder": ""}
+    return out
+
+
+# --------------------------------------------------------------------------
+# screen plan file
+# --------------------------------------------------------------------------
+def read_plan(path):
+    import openpyxl
+    wb = openpyxl.load_workbook(path, data_only=True)
+    plan, overrides = {}, {}
+    ws = wb["Screen Plan"]
+    for r in ws.iter_rows(min_row=2, values_only=True):
+        if r and r[0]:
+            plan[clean(r[0])] = {"screen": clean(r[2]), "area": clean(r[3]), "folder": clean(r[4])}
+    if "Tag Overrides" in wb.sheetnames:
+        for r in wb["Tag Overrides"].iter_rows(min_row=2, values_only=True):
+            if r and r[0] and r[1]:
+                t = clean(r[0]).upper()
+                overrides[t if ("*" in t or "?" in t) else key(t)] = clean(r[1])
+    return plan, overrides
+
+
+def write_plan(path, plan, used, sheets):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Screen Plan"
+    rows = [["P&ID", "Drawing Title", "Screen Name", "Area", "Tag Folder", "Devices"]]
+    for p in sorted(plan, key=pid_sort):
+        v = plan[p]
+        rows.append([p, sheets.get(p, {}).get("title", ""), v["screen"], v.get("area", ""), v.get("folder", ""),
+                     used.get(p, 0)])
+    fill_sheet(ws, rows, [10, 48, 34, 28, 28, 9])
+    ws2 = wb.create_sheet("Tag Overrides")
+    fill_sheet(ws2, [["PLC Tag", "Screen Name"]], [24, 34])
+    ws3 = wb.create_sheet("How To")
+    fill_sheet(ws3, [["How to use this file"],
+                     ["Screen Plan: one row per P&ID sheet. Give sheets the same Screen Name to put them on one screen."],
+                     ["Leave Screen Name blank for a sheet that gets no screen (title page, legend)."],
+                     ["Area groups screens under an overview and sets the Screen ID prefix."],
+                     ["Tag Folder is the Ignition tag folder for the screen. Blank = Screen Name without spaces."],
+                     ["Tag Overrides: put one PLC tag on a different screen than its P&ID sheet. Wildcards work: ESD_*  *_PS"],
+                     ["Save, close, then run HMIDEVBOOK again. Delete this file to start from a fresh proposal."]], [110])
+    wb.save(path)
+
+
+# --------------------------------------------------------------------------
+# outputs
+# --------------------------------------------------------------------------
+def fill_sheet(ws, rows, widths=None, wrap_cols=()):
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    thin = Side(style="thin", color="BBBBBB")
+    for r in rows:
+        ws.append(["" if c is None else c for c in r])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F3864")
+        c.alignment = Alignment(vertical="center", wrap_text=True)
+        c.border = Border(bottom=thin)
+    ws.freeze_panes = "A2"
+    if len(rows) > 1 and len(rows[0]) > 1:
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(rows[0]))}{len(rows)}"
+    for i, w in enumerate(widths or []):
+        ws.column_dimensions[get_column_letter(i + 1)].width = w
+    for ci in wrap_cols:
+        for row in ws.iter_rows(min_row=2, min_col=ci, max_col=ci):
+            row[0].alignment = Alignment(wrap_text=True, vertical="top")
+
+
+def udt_rank(u):
+    return UDT_ORDER.index(u) if u in UDT_ORDER else 99
+
+
+def write_workbook(path, R, log):
+    import openpyxl
+    cfg, screens, devices = R["cfg"], R["screens"], R["devices"]
+    wb = openpyxl.Workbook()
+    eq_by_pid = collections.defaultdict(list)
+    for e in R["equipment"]:
+        eq_by_pid[e["pid"]].append(e)
+
+    # 1 Screen Index
+    ws = wb.active
+    ws.title = "Screen Index"
+    udts = [u for u in UDT_ORDER if any(d["udt"] == u for d in devices)]
+    rows = [["Screen ID", "Area", "Screen Name", "Tag Folder", "P&ID Reference", "Major Equipment", "Devices"] + udts]
+    for s in R["std"]:
+        rows.append([s["id"], "Main", s["name"], "", "", "", ""] + [""] * len(udts))
+    for s in screens.values():
+        cnt = collections.Counter(d["udt"] for d in s["tags"])
+        eq = [e["tag"] for p in s["pids"] for e in eq_by_pid.get(p, [])]
+        if not eq:
+            eq = sorted({d["rec"]["equip"] for d in s["tags"] if d["rec"] and d["rec"]["equip"]})
+        rows.append([s["id"], s["area"], s["name"], s["folder"], ", ".join(s["pids"]), ", ".join(eq),
+                     len(s["tags"])] + [cnt.get(u, "") for u in udts])
+    fill_sheet(ws, rows, [10, 24, 34, 28, 26, 60, 9] + [9] * len(udts), wrap_cols=(6,))
+
+    # 2 Screen Tags
+    ws = wb.create_sheet("Screen Tags")
+    rows = [["Screen ID", "Screen Name", "Tag Folder", "PLC Tag", "UDT", "Topic", "Tag Path", "Description",
+             "Instrument Tag", "P&ID", "Equipment", "IO Type", "PLC Address", "Units", "EU Min", "EU Max",
+             "LL", "L", "H", "HH", "Placed By"]]
+    sid = {s["name"]: s["id"] for s in screens.values()}
+    order = {s["name"]: i for i, s in enumerate(screens.values())}
+    for d in sorted(devices, key=lambda d: (order.get(d["screen"], 9999), udt_rank(d["udt"]), d["name"])):
+        r, t = d["rec"] or {}, d["plc"]
+        pick = lambda a, b: r.get(a) if r.get(a) is not None else t.get(b)
+        rows.append([sid.get(d["screen"], ""), d["screen"] or "(not placed)", d["folder"], d["name"], d["udt"],
+                     f"[{d['topic']}]", f"[default]{d['folder']}/{d['name']}" if d["folder"] else "",
+                     d["desc"], r.get("tag", ""), d["pid"], r.get("equip", ""), r.get("iotype", ""),
+                     r.get("addr", ""), r.get("units", ""), pick("eumin", "EUMin"), pick("eumax", "EUMax"),
+                     pick("ll", "LLLimit"), pick("l", "LLimit"), pick("h", "HLimit"), pick("hh", "HHLimit"),
+                     d["why"]])
+    fill_sheet(ws, rows, [10, 30, 26, 20, 11, 8, 44, 52, 14, 9, 14, 8, 20, 9, 9, 9, 8, 8, 8, 8, 30])
+
+    # 3 Equipment Master
+    ws = wb.create_sheet("Equipment Master")
+    rows = [["Tag", "Description", "Type", "Screen ID", "Screen Name", "P&ID", "Skid", "HP/kW", "Notes", "PLC Tag", "UDT"]]
+    dev_by_key = {d["key"]: d for d in devices}
+    eqs = list(R["equipment"])
+    if not eqs:                         # no drawing text: fall back to IO list and motors
+        seen = set()
+        for k, c in sorted(R["eq_pid"].items(), key=lambda kv: pid_sort(max(kv[1], key=kv[1].get))):
+            sp = split_tag(k)
+            if sp and k not in seen and sp[0] in cfg["equipment_types"]:
+                seen.add(k)
+                d = dev_by_key.get(k)
+                eqs.append({"tag": f"{sp[0]}-{sp[1]}{sp[2]}", "key": k, "name": d["desc"] if d else "",
+                            "pid": max(c, key=c.get), "skid": "", "power": "", "notes": ""})
+    for e in eqs:
+        sp = split_tag(e["key"]) or ("", "", "")
+        v = R["plan"].get(e["pid"], {})
+        d = dev_by_key.get(e["key"]) or next((x for x in devices if x["key"].startswith(e["key"])
+                                              and x["udt"] in ("MTR", "MTR E300", "VFD_753")), None)
+        rows.append([e["tag"], e["name"], cfg["equipment_types"].get(sp[0], ""), sid.get(v.get("screen"), ""),
+                     v.get("screen", ""), e["pid"], e["skid"], e["power"], e["notes"],
+                     d["name"] if d else "", d["udt"] if d else ""])
+    fill_sheet(ws, rows, [14, 44, 18, 10, 30, 9, 10, 10, 44, 16, 11])
+
+    # 4 P&ID Cross Reference
+    ws = wb.create_sheet("P&ID Cross Reference")
+    rows = [["Drawing No.", "Description", "Screen ID", "Screen Name", "Devices", "Covered?"]]
+    for p in sorted(R["plan"], key=pid_sort):
+        v = R["plan"][p]
+        n = R["used"].get(p, 0)
+        rows.append([p, R["sheets"].get(p, {}).get("title", ""), sid.get(v["screen"], ""), v["screen"], n,
+                     "YES" if v["screen"] else ("NO" if n else "N/A")])
+    fill_sheet(ws, rows, [12, 50, 10, 34, 9, 10])
+
+    # 5 Trips (cause and effect by effect)
+    ws = wb.create_sheet("Trips")
+    rows = [["Effect Tag", "Effect Description", "P&ID", "Screen Name", "PLC Trip Tag", "No.", "Cause Tag",
+             "Criterion", "Cause Description", "Action", "Timer", "Cause System"]]
+    trip_by_base = collections.defaultdict(list)
+    for d in devices:
+        if d["udt"] == "Trip_16":
+            trip_by_base[key(re.sub(r"_Trip\d+$", "", d["name"], flags=re.I))].append(d["name"])
+    for e in R["ce"]["effects"]:
+        trips = sorted({t for k in e["keys"] for t in trip_by_base.get(k, [])})
+        scr = R["plan"].get(e["pid"], {}).get("screen", "")
+        n = 0
+        for c in R["ce"]["causes"]:
+            a = c["acts"].get(e["col"])
+            if not a:
+                continue
+            n += 1
+            rows.append([e["tag"].replace("\n", " "), e["desc"], e["pid"], scr, ", ".join(trips), n, c["tag"],
+                         c["crit"], c["desc"], a, c["timer"], c["system"]])
+    fill_sheet(ws, rows, [16, 40, 9, 28, 24, 6, 16, 34, 44, 8, 8, 8])
+
+    # 6 Setpoints (tag load: ranges and limits)
+    ws = wb.create_sheet("Setpoints")
+    rows = [["PLC Tag", "UDT", "Topic", "Screen Name", "Description", "Units", "EU Min (IO list)", "EU Max (IO list)",
+             "EU Min (PLC)", "EU Max (PLC)", "LL (IO list)", "L (IO list)", "H (IO list)", "HH (IO list)",
+             "LL (PLC)", "L (PLC)", "H (PLC)", "HH (PLC)", "C&E Criteria", "Check"]]
+    crit = collections.defaultdict(list)
+    for c in R["ce"]["causes"]:
+        for k in c["keys"]:
+            if c["crit"] and c["crit"] not in crit[R["canon"](k)]:
+                crit[R["canon"](k)].append(c["crit"])
+    for d in sorted(devices, key=lambda d: d["name"]):
+        if d["udt"] not in ("AI", "PIDi"):
+            continue
+        r, t = d["rec"] or {}, d["plc"]
+        chk = []
+        if r.get("eumax") is not None and t.get("EUMax") is not None and (
+                abs(r["eumax"] - t["EUMax"]) > 1e-6 or abs((r.get("eumin") or 0) - (t.get("EUMin") or 0)) > 1e-6):
+            chk.append("range differs")
+        if d["udt"] == "AI" and not r:
+            chk.append("not on IO list")
+        rows.append([d["name"], d["udt"], f"[{d['topic']}]", d["screen"], d["desc"], r.get("units", ""),
+                     r.get("eumin"), r.get("eumax"), t.get("EUMin"), t.get("EUMax"),
+                     r.get("ll"), r.get("l"), r.get("h"), r.get("hh"),
+                     t.get("LLLimit"), t.get("LLimit"), t.get("HLimit"), t.get("HHLimit"),
+                     "; ".join(crit.get(R["canon"](d["key"]), [])), ", ".join(chk)])
+    fill_sheet(ws, rows, [18, 8, 8, 28, 48, 9] + [10] * 12 + [46, 18])
+
+    # 7 IO Modules
+    if R["modules"]:
+        ws = wb.create_sheet("IO Modules")
+        rows = [["Screen Name", "Tag Folder", "PLC Tag", "UDT", "Topic", "Description"]]
+        for m in sorted(R["modules"], key=lambda m: (m["topic"], m["name"])):
+            rows.append([f"{m['topic']} IO", f"{m['topic']}Modules", m["name"], m["udt"], f"[{m['topic']}]", m["desc"]])
+        fill_sheet(ws, rows, [14, 16, 24, 22, 8, 50])
+
+    # 8 Exceptions
+    ws = wb.create_sheet("Exceptions")
+    rows = [["Item", "Tag", "Detail", "What To Do"]]
+    for d in devices:
+        if not d["screen"]:
+            rows.append(["PLC device not placed", d["name"], f"{d['udt']} [{d['topic']}] {d['desc']}"
+                         + (f" (P&ID {d['pid']} has no screen)" if d["pid"] else ""),
+                         "Add it to Tag Overrides in screen_plan.xlsx, or give its P&ID a screen"])
+    for d in devices:
+        if d["screen"] and d["why"] in ("loop number", "equipment number in PLC description"):
+            rows.append(["Placed by number only", d["name"], f"{d['screen']} ({d['pid']}); {d['desc']}",
+                         "Confirm the screen"])
+    for d in devices:
+        sp = split_tag(key(re.sub(r"_Trip\d+$", "", d["name"], flags=re.I)))
+        near = R["num_idx"].get(sp[1], {}) if sp else {}
+        if d["pid"] and near and d["why"].startswith(("IO list", "C&E")):
+            best = max(near, key=near.get)
+            if best != d["pid"] and near.get(d["pid"], 0) <= 3 and near[best] >= 9:
+                rows.append(["P&ID differs from the rest of its loop", d["name"],
+                             f"{d['why']} says {d['pid']}; the other {sp[1]} tags are on {best}", "Confirm. Use a Tag Override if the screen is wrong"])
+    dev_keys = {d["key"] for d in devices} | {R["canon"](d["key"]) for d in devices}
+    dev_nums = {(split_tag(d["key"]) or ("", "", ""))[1] + (split_tag(d["key"]) or ("", "", ""))[2]: d["name"]
+                for d in devices if d["udt"] in ("MTR", "MTR E300", "VFD_753", "Vlv", "DO")}
+    for r in R["io"]:
+        if r["key"] in dev_keys or R["canon"](r["key"]) in dev_keys:
+            continue
+        sp = split_tag(r["key"])
+        cover = dev_nums.get(sp[1] + sp[2]) if sp else None
+        if cover and sp[0] in ("XA", "XS", "XY", "SI", "SIC", "SC", "HS", "ZSO", "ZSC", "UA", "II", "YA"):
+            continue        # run status, start, speed: part of the motor or valve device
+        rows.append(["IO list point with no PLC device", r["tag"], f"{r['desc']} ({r['pid']}, {r['rectype']} {r['iotype']})",
+                     "Confirm it is carried inside another device or add it to the PLC"])
+    for dt, n in R["unmapped"].most_common():
+        rows.append(["PLC data type not mapped to a UDT", dt, f"{n} tags", "Add to udt_map in hmibuild_config.json if it is a device"])
+    fill_sheet(ws, rows, [32, 20, 80, 60])
+
+    # 9 Development Tracker
+    ws = wb.create_sheet("Development Tracker")
+    rows = [["Screen ID", "Screen Name", "Tag DB", "Screen Design", "Animation", "Faceplate", "Alarm Config",
+             "Trend Config", "FAT", "SAT", "Owner"]]
+    for s in R["std"] + list(screens.values()):
+        rows.append([s["id"], s["name"]] + [""] * 9)
+    fill_sheet(ws, rows, [10, 34] + [13] * 9)
+
+    # 10 Sources
+    ws = wb.create_sheet("Sources")
+    rows = [["Source", "File", "Read"]]
+    for p in R["plcs"]:
+        rows.append(["PLC export", p["file"], f"{len(p['tags'])} controller tags, topic [{p['topic']}]"])
+    rows.append(["IO list", os.path.basename(R["src"]["io"][0]) if R["src"]["io"] else "(none)", f"{len(R['io'])} points"])
+    rows.append(["C&E", os.path.basename(R["src"]["ce"][0]) if R["src"]["ce"] else "(none)",
+                 f"{len(R['ce']['causes'])} causes, {len(R['ce']['effects'])} effects"])
+    for p in R["src"]["pdf"]:
+        rows.append(["P&ID", os.path.basename(p), f"{len([s for s in R['sheets'].values() if s['page']])} sheets, "
+                                                  f"{len(R['equipment'])} equipment title blocks"])
+    rows.append(["Built by", f"{APP} {VERSION}", "No gateway backup was read"])
+    fill_sheet(ws, rows, [14, 48, 60])
+    wb.save(path)
+
+
+def write_tags_json(path, R):
+    folders = collections.OrderedDict()
+    for s in R["screens"].values():
+        for d in sorted(s["tags"], key=lambda d: d["name"]):
+            folders.setdefault(s["folder"], []).append({
+                "name": d["name"], "typeId": d["udt"], "tagType": "UdtInstance",
+                "parameters": {"Topic": {"dataType": "String", "value": f"[{d['topic']}]"}}})
+    doc = {"tags": [{"name": f, "tagType": "Folder", "tags": t} for f, t in folders.items() if t]}
+    with open(path, "w", encoding="utf8") as f:
+        json.dump(doc, f, indent=2)
+
+
+# --------------------------------------------------------------------------
+# one run, with the log kept on disk
+# --------------------------------------------------------------------------
+def run(folder, sink=None, use_ocr=True):
+    """build() with every log line also written to hmi_build/hmidevbook.log.
+    Nothing is raised: a failure is logged as 'STOPPED: ...' (traceback in the
+    log file) and None is returned."""
+    sink = sink or say_console
+    folder = str(folder or "").strip().strip('"')
+    logf = None
+    if folder and os.path.isdir(folder):
+        try:
+            os.makedirs(os.path.join(folder, "hmi_build"), exist_ok=True)
+            logf = open(os.path.join(folder, "hmi_build", LOG_NAME), "w", encoding="utf8")
+            logf.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+        except OSError:
+            logf = None
+
+    def tee(s, to_sink=True):
+        if logf:
+            try:
+                logf.write(s + "\n")
+                logf.flush()
+            except OSError:
+                pass
+        if to_sink:
+            sink(s)
+    result = None
+    try:
+        result = build(folder, Log(tee), use_ocr)
+        tee("Done.")
+    except PermissionError as e:
+        tee(f"STOPPED: cannot write {e.filename or 'a file'}. If it is open in Excel, close it and build again.")
+        tee(traceback.format_exc(), to_sink=False)
+    except Exception as e:              # shown to the user, nothing hidden
+        tee(f"STOPPED: {e}" if str(e) else f"STOPPED: {type(e).__name__}")
+        tee(traceback.format_exc(), to_sink=False)
+    finally:
+        if logf:
+            logf.close()
+    return result
+
+
+def sources_line(folder):
+    """One line saying which sources are in the folder."""
+    folder = str(folder or "").strip().strip('"')
+    if not folder:
+        return "Pick the folder that holds the L5X, IO list, C&E and P&ID."
+    if not os.path.isdir(folder):
+        return "Folder not found."
+    try:
+        f = discover(folder, None)
+    except Exception as e:
+        return f"Could not read the folder: {e}"
+    n = len(f["l5x"])
+    return "Found:  " + ",   ".join([
+        f"{n} L5X" if n else "no L5X (required)",
+        f"IO list ({os.path.basename(f['io'][0])})" if f["io"] else "no IO list",
+        f"C&E ({os.path.basename(f['ce'][0])})" if f["ce"] else "no C&E",
+        f"P&ID ({', '.join(os.path.basename(p) for p in f['pdf'])})" if f["pdf"] else "no P&ID"])
+
+
+# --------------------------------------------------------------------------
+# window
+# --------------------------------------------------------------------------
+def make_window():
+    """Builds the window and returns (root, ui). ui holds the widgets, so the
+    self-test can drive the window without a person."""
+    import queue
+    import threading
+    import tkinter as tk
+    from tkinter import filedialog, scrolledtext
+    root = tk.Tk()
+    root.title(f"{APP} {VERSION}")
+    root.geometry("860x540")
+    root.minsize(640, 360)
+    top = tk.Frame(root)
+    top.pack(fill="x", padx=10, pady=(10, 6))
+    tk.Label(top, text="Project folder (L5X, IO list, C&E, P&ID):").pack(anchor="w")
+    row = tk.Frame(top)
+    row.pack(fill="x")
+    var = tk.StringVar()
+    entry = tk.Entry(row, textvariable=var)
+    entry.pack(side="left", fill="x", expand=True)
+
+    def browse():
+        d = filedialog.askdirectory(initialdir=var.get() if os.path.isdir(var.get()) else None)
+        if d:
+            var.set(os.path.normpath(d))
+    tk.Button(row, text="Browse", width=10, command=browse).pack(side="left", padx=(6, 0))
+    found = tk.Label(top, text=sources_line(""), anchor="w", justify="left", fg="#444444")
+    found.pack(fill="x", pady=(4, 0))
+
+    bar = tk.Frame(root)                # packed before the log so it never gets squeezed out
+    bar.pack(side="bottom", fill="x", padx=10, pady=10)
+    txt = scrolledtext.ScrolledText(root, height=20, font=("Consolas", 10), state="disabled")
+    txt.pack(fill="both", expand=True, padx=10)
+    q = queue.Queue()                   # worker thread -> window; tkinter is touched by one thread only
+    state = {"busy": False, "result": None, "folder": "", "pending": None}
+
+    def refresh_found():
+        state["pending"] = None
+        found.config(text=sources_line(var.get()))
+
+    def folder_changed(*_):
+        if state["pending"]:
+            root.after_cancel(state["pending"])
+        state["pending"] = root.after(400, refresh_found)
+    var.trace_add("write", folder_changed)
+
+    def paths():
+        r, out = state["result"] or {}, os.path.join(state["folder"], "hmi_build") if state["folder"] else ""
+        return {"workbook": r.get("workbook"), "plan": r.get("plan_path") or os.path.join(out, "screen_plan.xlsx"),
+                "out": out}
+
+    def open_path(k):
+        p = paths().get(k)
+        if not p or not os.path.exists(p):
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(p)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", p])
+        except OSError as e:
+            show(f"Could not open {p}: {e}")
+
+    def show(s):
+        txt.config(state="normal")
+        txt.insert("end", s + "\n")
+        txt.see("end")
+        txt.config(state="disabled")
+
+    def set_buttons():
+        p = paths()
+        for k, b in (("workbook", b_wb), ("plan", b_plan), ("out", b_out)):
+            ok = not state["busy"] and bool(p.get(k)) and os.path.exists(p[k])
+            b.config(state="normal" if ok else "disabled")
+        b_build.config(state="disabled" if state["busy"] else "normal")
+
+    def poll():
+        try:
+            while True:
+                kind, val = q.get_nowait()
+                if kind == "log":
+                    show(val)
+                else:
+                    state["busy"], state["result"] = False, val
+                    set_buttons()
+        except queue.Empty:
+            pass
+        root.after(60, poll)
+
+    def start():
+        if state["busy"]:
+            return
+        folder = var.get().strip().strip('"')
+        state.update(busy=True, result=None, folder=os.path.abspath(folder) if folder else "")
+        refresh_found()
+        set_buttons()
+        txt.config(state="normal")
+        txt.delete("1.0", "end")
+        txt.config(state="disabled")
+
+        def work():
+            r = None
+            try:
+                r = run(folder, lambda s: q.put(("log", s)))
+            except BaseException as e:      # run() does not raise; this is the last line of defence
+                q.put(("log", f"STOPPED: {e}"))
+            q.put(("done", r))
+        threading.Thread(target=work, daemon=True).start()
+
+    b_build = tk.Button(bar, text="Build Workbook", width=18, command=start)
+    b_build.pack(side="left")
+    b_wb = tk.Button(bar, text="Open Workbook", command=lambda: open_path("workbook"))
+    b_wb.pack(side="left", padx=(12, 0))
+    b_plan = tk.Button(bar, text="Open Screen Plan", command=lambda: open_path("plan"))
+    b_plan.pack(side="left", padx=(6, 0))
+    b_out = tk.Button(bar, text="Open Output Folder", command=lambda: open_path("out"))
+    b_out.pack(side="left", padx=(6, 0))
+    entry.bind("<Return>", lambda e: start())
+    set_buttons()
+    poll()
+    ui = {"folder": var, "found": found, "log": txt, "build": b_build, "open_workbook": b_wb,
+          "open_plan": b_plan, "open_output": b_out, "state": state, "refresh_found": refresh_found}
+    return root, ui
+
+
+def gui():
+    root, _ = make_window()
+    root.mainloop()
+    return 0
+
+
+def main(argv):
+    if "--version" in argv:
+        say_console(f"{APP} {VERSION}")
+        return 0
+    if "--help" in argv or "-h" in argv:
+        say_console(__doc__.strip())
+        return 0
+    args = [a for a in argv if not a.startswith("--")]
+    if not args:
+        return gui()
+    return 0 if run(args[0], use_ocr="--no-ocr" not in argv) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]) or 0)

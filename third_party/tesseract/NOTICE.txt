@@ -1,0 +1,23 @@
+TESSERACT OCR
+=============
+
+This folder holds an unmodified copy of the Tesseract OCR engine, used by
+HMIDEVBOOK to read P&ID drawings that have no text layer.
+
+  tesseract.exe and the .dll files   the Windows build of Tesseract published
+                                     by UB Mannheim (github.com/UB-Mannheim/tesseract),
+                                     as installed by the Chocolatey "tesseract"
+                                     package at the time HMIDEVBOOK was built
+  tessdata\eng.traineddata           the English language data from the same install
+
+Tesseract is Copyright Google Inc. and the Tesseract authors and is licensed
+under the Apache License, Version 2.0. The licence text is LICENSE.txt in this
+folder. Source code: github.com/tesseract-ocr/tesseract
+
+The .dll files beside tesseract.exe are the libraries that build depends on
+(Leptonica, image and compression libraries and others). Each remains under
+its own open source licence, as documented by the UB Mannheim distribution.
+
+HMIDEVBOOK runs tesseract.exe as a separate program. Deleting this folder is
+safe: HMIDEVBOOK then uses a Tesseract installed on the computer if there is
+one, and otherwise skips drawing-only P&IDs.

@@ -1,0 +1,30 @@
+HMIDEVBOOK
+
+Copyright 2026 Innovative Control Solutions. All rights reserved.
+
+This software and its documentation are proprietary. No licence to use,
+copy, modify or distribute them is granted except by written permission of
+the copyright owner. The owner may change these terms.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. THE OUTPUT
+IS A STARTING POINT FOR AN ENGINEER TO CHECK, NOT A FINISHED DESIGN.
+
+
+Third-party software in the portable Windows build
+--------------------------------------------------
+The downloadable zip contains these components, each under its own licence:
+
+  Python and its standard library   PSF License
+  Tcl/Tk                            Tcl/Tk License (BSD style)
+  openpyxl, et_xmlfile              MIT License
+  PyMuPDF and MuPDF                 GNU AGPL v3, or a commercial licence
+                                    from Artifex Software
+  PyInstaller bootloader            GPL v2 with the bootloader exception
+  Tesseract OCR (tesseract folder)  Apache License 2.0, see
+                                    tesseract\LICENSE.txt and NOTICE.txt
+
+Note on PyMuPDF: it is offered under the AGPL or under a commercial licence.
+Distributing it inside a proprietary program needs the commercial licence
+from Artifex, or the program must be offered under AGPL-compatible terms.
+The owner has to settle this before the zip is given to anyone outside the
+company. See DECISIONS.txt.

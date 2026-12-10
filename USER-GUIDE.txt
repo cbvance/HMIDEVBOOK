@@ -1,0 +1,128 @@
+HMIDEVBOOK 1.0.0
+================
+
+What it does
+------------
+Reads a project folder and writes the HMI Build Workbook.
+It does not read a gateway backup. It does not use the network.
+Nothing is installed. Keep this whole folder together and run
+HMIDEVBOOK.exe from it.
+
+Three things to know first
+--------------------------
+1. The PLC export is required. Without an L5X file there are no
+   devices and the build stops.
+2. The screen grouping is proposed. It is a first guess from the
+   drawing titles. The engineer finishes it in screen_plan.xlsx.
+3. The UDT definitions must already exist in the Ignition gateway
+   before the tag import. The import file holds instances only.
+
+Put these in one folder
+-----------------------
+  *.L5X            Studio 5000 export, one per controller (required)
+  IO list .xlsx    any workbook with "Instrument Tag" and "P&ID" columns
+  C&E .xlsx        any workbook with a "FIELD DEVICE" column
+  P&ID .pdf        optional
+
+Run it
+------
+Double-click HMIDEVBOOK.exe.
+  1. Browse to the folder (or paste its path into the box).
+     The line under the box lists what was found in it:
+     how many L5X files, the IO list, the C&E, the P&ID.
+  2. Press Build Workbook. The log scrolls while it works.
+  3. When it says Done, use Open Workbook, Open Screen Plan or
+     Open Output Folder.
+If something goes wrong the log shows one line starting STOPPED:
+and the full detail is written to hmi_build\hmidevbook.log.
+
+Windows may ask before the first run because the program is not
+code signed: choose More info, then Run anyway.
+
+It writes a subfolder named hmi_build
+-------------------------------------
+  <project>_HMI_Build_Workbook.xlsx
+  <project>_ignition_tags.json     tag import, one folder per screen
+  screen_plan.xlsx                 the one file you edit
+  hmibuild_config.json             type map and other settings
+  hmidevbook.log                   the log of the last run
+
+Close the workbook and the screen plan in Excel before you build
+again. An open file cannot be written and the build will stop.
+
+How it decides
+--------------
+1. Every controller tag whose data type is a device type (AI, AO, DI,
+   DOut, PIDi, MTR, MTR_E300, VFD_753, Trip_16, Vlv, FireDetec) is a
+   device. The UDT comes from the data type. The Topic comes from the
+   controller it was found in.
+2. Each device gets a P&ID sheet: from the IO list, then the equipment
+   it belongs to, then the C&E, then the equipment named in its PLC
+   description, then its loop number. The "Placed By" column says which.
+3. Each P&ID sheet belongs to a screen. That is the screen plan.
+   The first run proposes one. Edit screen_plan.xlsx and run again.
+
+The screen plan
+---------------
+The proposal is only a start. Finishing it is the engineer's job.
+Sheet "Screen Plan": one row per P&ID sheet.
+  Screen Name   same name on several rows = one screen
+  Area          groups screens, sets the Screen ID prefix
+  Tag Folder    Ignition tag folder; blank = screen name without spaces
+Sheet "Tag Overrides": PLC tag, screen name. Wildcards work (ESD_*).
+Once the file exists it is read on every run and never rewritten.
+Delete screen_plan.xlsx to get a fresh proposal.
+Check the Exceptions sheet of the workbook after every run.
+
+P&ID text
+---------
+If the PDF has a text layer it is read directly.
+If it is drawing-only, Tesseract reads it. A copy of Tesseract comes
+in the "tesseract" folder next to HMIDEVBOOK.exe, so nothing needs
+to be installed. (If that folder is removed, a Tesseract on PATH or
+in C:\Program Files\Tesseract-OCR is used instead.)
+The text is saved beside the PDF as <name>.pdf.ocr.json so it is only
+read once. About 6 seconds a sheet. Delete that file to read again.
+If no Tesseract can be found the log says so in plain words and the
+build still completes.
+With no text at all the workbook is still built. Screens are then
+named by P&ID number and the Equipment Master comes from the IO list.
+
+Import the tags into Ignition
+-----------------------------
+The UDT definitions must already be in the gateway. Import them first.
+Then: Designer, Tag Browser, Import Tags, pick
+<project>_ignition_tags.json.
+
+Run without the window
+----------------------
+  HMIDEVBOOK.exe "C:\Jobs\MyJob\sources"
+  HMIDEVBOOK.exe "C:\Jobs\MyJob\sources" --no-ocr
+Nothing is shown on screen. The exit code is 0 when the workbook was
+built and 1 when it stopped; read hmi_build\hmidevbook.log.
+
+What has and has not been tried
+-------------------------------
+The reading and placement logic was scored against one real job, from
+the Linux command line. The Windows program and its window are checked
+by automated tests on an invented demo plant each time it is built.
+As of 1.0.0 nobody has used the window by hand on a real job. Check
+the workbook against your documents before you rely on it.
+
+From source (for developers)
+----------------------------
+Windows:
+  py -m pip install -r requirements.txt pyinstaller
+  py tests\test_hmidevbook.py
+  py hmidevbook.py
+  py hmidevbook.py "C:\Jobs\MyJob\sources"
+  build_windows.bat      (result: dist\HMIDEVBOOK and the release zip)
+Linux:
+  python3 -m pip install -r requirements.txt
+  sudo apt install tesseract-ocr python3-tk
+  python3 tests/test_hmidevbook.py
+  python3 hmidevbook.py /path/to/sources
+
+Licences
+--------
+HMIDEVBOOK: see LICENSE.txt. Tesseract: see tesseract\LICENSE.txt.

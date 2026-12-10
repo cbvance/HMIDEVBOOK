@@ -1,0 +1,48 @@
+HMIDEVBOOK - DECISIONS
+One line (or so) for each thing the task left open.
+
+NAMES
+- Program name is HMIDEVBOOK in the window title, the log header, the exe, the docs and the workbook's "Built by" row and How To sheet.
+- Output names are unchanged: <project>_HMI_Build_Workbook.xlsx, <project>_ignition_tags.json, screen_plan.xlsx, folder hmi_build. The settings file keeps its old name hmibuild_config.json for the same reason.
+- VERSION lives only in hmidevbook.py. The build script and the workflow read it from "hmidevbook.py --version". A tag that does not match VERSION fails the release job.
+
+JOB MATERIAL
+- The starting zip's test and README used a real drawing prefix and a client name. Both are gone: the unit asserts are all kept, with invented numbers and a DEMO-DW- prefix. Example tags in code comments were renumbered the same way.
+- The starting zip itself is not committed (*.zip is ignored).
+- .gitignore re-allows only *.L5X, *.xlsx and *.pdf directly in tests/fixtures. Outputs (hmi_build, *.ocr.json) stay blocked there too.
+- The short process abbreviations kept upper case by nice() (ESD, VRU, KOD, PAM, HMO) were left as they were: changing them would change screen names, which rule 3 forbids. They name no job.
+
+FIXTURES
+- Demo Plant has 33 devices on two controllers, plus tags that must not become devices. The drawing index lists 11 sheets because the reader only treats a sheet as the index when it lists 10 or more; the pdf itself has the 3 sheets asked for.
+- One device (ZZ_9901) is deliberately unplaceable so the Exceptions sheet and the 90 percent rule are both exercised.
+- The tests check the committed fixtures; they do not regenerate them. reportlab is needed only to run make_fixtures.py and is not in requirements.txt.
+
+PROGRAM
+- Every run writes hmi_build/hmidevbook.log (overwritten each run), from the window and from the command line alike. One code path, run(), does it.
+- A folder that does not exist is refused and not created. There is then nowhere to write a log; a windowed exe given a bad path just exits 1.
+- A file locked by Excel gives "STOPPED: cannot write ... close it and build again" instead of a bare permission error.
+- Tesseract search order is unchanged: PATH, then the tesseract folder beside the exe, then Program Files. TESSDATA_PREFIX is set for the OCR call whenever the Tesseract that was found has tessdata\eng.traineddata beside it, which is true of the bundled copy.
+- OCR asks for TSV output with "-c tessedit_create_tsv=1" instead of the "tsv" config file, so the bundle needs eng.traineddata only and no tessdata\configs folder.
+- The log names the Tesseract it is using. The CI smoke test relies on that line to prove the bundled copy was the one used.
+- "import pymupdf" is tried before "import fitz": the fitz name is deprecated in current PyMuPDF.
+- Unknown --flags are ignored, as before. --help was added alongside --version. A windowed exe has no console, so --version prints nothing when frozen.
+- The window: buttons Open Workbook / Open Screen Plan / Open Output Folder are enabled after a build for whichever of them exists, so after a stopped build Open Output Folder still leads to the log. Enter in the folder box starts a build. No menus, no tabs.
+- The worker thread talks to the window through a queue polled by the window; tkinter is only touched from the main thread.
+
+PACKAGING
+- PyInstaller one-folder, --windowed, name HMIDEVBOOK. No spec file is kept; the command line is the whole configuration.
+- The zip holds the contents of dist\HMIDEVBOOK at its top level (HMIDEVBOOK.exe, USER-GUIDE.txt, LICENSE.txt, _internal, tesseract), not a wrapping folder: Windows "Extract All" makes the folder.
+- Tesseract comes from "choco install tesseract" (the UB Mannheim build). tesseract.exe, every .dll beside it and tessdata\eng.traineddata are copied. The Apache 2.0 text and a notice are kept in third_party/tesseract in this repository and copied in, rather than fetched at build time.
+- The licences of the DLLs that ship with that Tesseract build are pointed to in the notice, not reproduced. The owner should review this before wide distribution.
+- build_windows.bat uses "py" unless PYTHON is set; CI sets PYTHON=python so the version from setup-python is used. REQUIRE_TESSERACT=1 (set in CI) makes a missing Tesseract stop the build; locally it is only a note.
+- Dependency versions are minimums, not pins. A release is whatever was current on the build day.
+
+CI
+- Workflow jobs: linux (tests under xvfb, with Tesseract), windows (tests, build, exe smoke test, zip check, artifact), and on a tag: release, then verify-release, which downloads the released zip on a fresh Windows runner with no Tesseract installed and runs the exe on the fixtures, including a drawing-only pdf.
+- The exe smoke test is "python tests\test_hmidevbook.py --exe <path>" rather than a second script: it runs the exe on a temp copy of the fixtures and applies the same checks as the source test, then checks exit code 1 and the log on an empty folder.
+- The window test builds the real window, sets the folder, presses Build, waits for Done, checks the buttons, then repeats on an empty folder for the STOPPED path. It does not open the file dialog or launch Excel.
+
+LICENCE
+- LICENSE.txt is a proprietary notice as specified. "Owner may change" was written as a sentence in it.
+- OPEN ISSUE FOR THE OWNER: PyMuPDF (from the starting requirements.txt) is AGPL or commercial. A proprietary program that ships it needs Artifex's commercial licence or AGPL-compatible terms. Nothing was changed, because replacing the pdf reader would change behaviour. LICENSE.txt and README say so plainly.
+- The repository is public, as the task's command said, while the licence is proprietary. Public means readable, not licensed for use.

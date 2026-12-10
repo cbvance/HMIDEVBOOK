@@ -1,0 +1,366 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="DEMO_PCS" TargetType="Controller" ContainsContext="false" ExportDate="Thu Jan 01 00:00:00 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Target" Name="DEMO_PCS" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Description>
+<![CDATA[Demo Plant - invented test data, not a real controller]]>
+</Description>
+<DataTypes>
+<DataType Name="AI" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="AO" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="DI" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="DOut" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="MTR" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="MTR_E300" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="PIDi" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="VFD_753" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+<DataType Name="Vlv" Family="NoFamily" Class="User"><Members><Member Name="Sts_Fault" DataType="BOOL"/></Members></DataType>
+</DataTypes>
+<Modules>
+<Module Name="Local" CatalogNumber="1756-L83E" ParentModule="Local"/>
+</Modules>
+<Tags>
+<Tag Name="PIT_5101" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Pressure]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="300.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="20.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="40.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="240.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="270.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LIT_5102" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Level]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="100.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="10.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="20.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="80.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="90.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="TT_5103" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Temperature]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="250.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="40.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="200.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="225.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LIC_5102" TagType="Base" DataType="PIDi" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Level Control]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="PIDi">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LV_5102" TagType="Base" DataType="AO" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Level Valve]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AO">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="XV_5104" TagType="Base" DataType="Vlv" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Inlet Valve]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="Vlv">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LSHH_5105" TagType="Base" DataType="DI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Separator Level High High]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="FIT_5110" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Pump Discharge Flow]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="500.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="50.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="450.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="480.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="P_5101" TagType="Base" DataType="MTR" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Pump A]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="MTR">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="P_5102" TagType="Base" DataType="MTR_E300" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed Pump B]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="MTR_E300">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="PIT_5301" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Product Tank Pressure]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="15.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="1.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="10.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="12.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="LIT_5302" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Product Tank Level]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="32.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="2.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="4.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="26.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="28.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="P_5303" TagType="Base" DataType="VFD_753" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Product Transfer Pump]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="VFD_753">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="XL_5306" TagType="Base" DataType="DOut" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Product Tank High Level Beacon]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DOut">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="FIT_5401" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Cooling Water Flow]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="800.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="100.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="700.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="760.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="FIC_5401" TagType="Base" DataType="PIDi" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Cooling Water Flow Control]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="PIDi">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="FV_5401" TagType="Base" DataType="AO" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Cooling Water Flow Valve]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AO">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="TT_5402" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Cooling Water Return Temperature]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="200.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="40.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="130.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="150.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="P_5403" TagType="Base" DataType="MTR" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Cooling Water Pump]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="MTR">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="PIT_5501" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Instrument Air Header Pressure]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="150.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="60.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="80.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="125.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="135.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="PDIT_5502" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Instrument Air Filter Differential Pressure]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+<DataValueMember Name="EUMin" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="EUMax" DataType="REAL" Radix="Float" Value="25.0"/>
+<DataValueMember Name="LLLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="LLimit" DataType="REAL" Radix="Float" Value="0.0"/>
+<DataValueMember Name="HLimit" DataType="REAL" Radix="Float" Value="10.0"/>
+<DataValueMember Name="HHLimit" DataType="REAL" Radix="Float" Value="15.0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="ZZ_9901" TagType="Base" DataType="DI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Unassigned Input]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="AI_01" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Test tag]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="Help_Text" TagType="Base" DataType="STRING" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Operator help text]]>
+</Description>
+</Tag>
+<Tag Name="Sys_Heartbeat" TagType="Base" DataType="DINT" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Heartbeat counter]]>
+</Description>
+<Data Format="Decorated">
+<DataValue DataType="DINT" Radix="Decimal" Value="0"/>
+</Data>
+</Tag>
+<Tag Name="Rack1_Slot3" TagType="Base" DataType="AI_MOD_8" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Rack 1 Slot 3 analog input module]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI_MOD_8">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+<Tag Name="Seq_Feed" TagType="Base" DataType="DemoSequence" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Feed sequence]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="DemoSequence">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+</Tags>
+<Programs>
+<Program Name="MainProgram" MainRoutineName="MainRoutine">
+<Tags>
+<Tag Name="Local_Scratch" TagType="Base" DataType="AI" Constant="false" ExternalAccess="Read/Write">
+<Description>
+<![CDATA[Program scope tag, not a device]]>
+</Description>
+<Data Format="Decorated">
+<Structure DataType="AI">
+<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>
+</Structure>
+</Data>
+</Tag>
+</Tags>
+<Routines>
+<Routine Name="MainRoutine" Type="RLL"/>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>
