@@ -46,3 +46,14 @@ LICENCE
 - LICENSE.txt is a proprietary notice as specified. "Owner may change" was written as a sentence in it.
 - OPEN ISSUE FOR THE OWNER: PyMuPDF (from the starting requirements.txt) is AGPL or commercial. A proprietary program that ships it needs Artifex's commercial licence or AGPL-compatible terms. Nothing was changed, because replacing the pdf reader would change behaviour. LICENSE.txt and README say so plainly.
 - The repository is public, as the task's command said, while the licence is proprietary. Public means readable, not licensed for use.
+
+1.1.0 - SCHEMAS (documents laid out differently from the first job)
+- No settings screen and no new window controls: the schema is the existing per-job file hmi_build/hmibuild_config.json, with more in it.
+- IO list and C&E are each a list of named layouts tried in order. Both the original layout and the second one met in practice are built in, so those two need no setup.
+- All built-in values reproduce 1.0.0 behaviour for the original layout; the 1.0.0 tests pass unchanged.
+- A key in the file still replaces the built-in value whole (no deep merge): simple to explain, and a config written by 1.0.0 keeps working because missing keys take the built-in values.
+- UDT names used inside the program (which UDTs are analog, motor, trip ...) moved to udt_roles and udt_order. UDTs not in udt_order now get a count column on Screen Index instead of none.
+- Limit cells with units ("1050 PSIG") now give the number. In 1.0.0 they gave nothing. This applies to every layout.
+- The bare sheet number pattern is unchanged by default (3 digits); 4 digit sheets need pid_bare_regex.
+- One C&E sheet is read. Reading several matrices of different forms from one workbook was left out.
+- No schema for any real job is in the repository. The alternate layout used by the tests is the invented Demo Plant, written to a temp folder at test time.

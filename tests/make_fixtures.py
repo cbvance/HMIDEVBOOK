@@ -160,7 +160,10 @@ TITLE_BLOCKS = {
 
 
 # --------------------------------------------------------------------------
-def _tag_xml(name, dt, desc, limits):
+LIMIT_NAMES = ("EUMin", "EUMax", "LLLimit", "LLimit", "HLimit", "HHLimit")
+
+
+def _tag_xml(name, dt, desc, limits, limit_names=LIMIT_NAMES):
     out = [f'<Tag Name={quoteattr(name)} TagType="Base" DataType={quoteattr(dt)} Constant="false" '
            f'ExternalAccess="Read/Write">',
            f"<Description>\n<![CDATA[{desc}]]>\n</Description>"]
@@ -171,18 +174,21 @@ def _tag_xml(name, dt, desc, limits):
         out.append(f'<Data Format="Decorated">\n<Structure DataType={quoteattr(dt)}>')
         out.append('<DataValueMember Name="Sts_Fault" DataType="BOOL" Value="0"/>')
         if limits:
-            for member, v in zip(("EUMin", "EUMax", "LLLimit", "LLimit", "HLimit", "HHLimit"), limits):
+            for member, v in zip(limit_names, limits):
                 out.append(f'<DataValueMember Name="{member}" DataType="REAL" Radix="Float" Value="{float(v)}"/>')
         out.append("</Structure>\n</Data>")
     out.append("</Tag>")
     return "\n".join(x for x in out if x)
 
 
-def make_l5x(controller):
-    tags = [_tag_xml(n, dt, d, lim) for c, n, dt, d, lim, _ in DEVICES if c == controller]
+def make_l5x(controller, folder=None, types=None, limit_names=LIMIT_NAMES, rename=None):
+    """types: PLC data type -> the name to write instead. rename: tag name -> new name."""
+    types, rename = types or {}, rename or {}
+    T, R = (lambda dt: types.get(dt, dt)), (lambda n: rename.get(n, n))
+    tags = [_tag_xml(R(n), T(dt), d, lim, limit_names) for c, n, dt, d, lim, _ in DEVICES if c == controller]
     tags += [_tag_xml(n, dt, d, None) for c, n, dt, d in OTHER_TAGS if c == controller]
-    local = _tag_xml(*PROGRAM_TAG[1:], None) if PROGRAM_TAG[0] == controller else ""
-    types = sorted({dt for c, n, dt, d, lim, _ in DEVICES if c == controller})
+    local = _tag_xml(PROGRAM_TAG[1], T(PROGRAM_TAG[2]), PROGRAM_TAG[3], None) if PROGRAM_TAG[0] == controller else ""
+    types = sorted({T(dt) for c, n, dt, d, lim, _ in DEVICES if c == controller})
     doc = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="{controller}" TargetType="Controller" ContainsContext="false" ExportDate="Thu Jan 01 00:00:00 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
 <Controller Use="Target" Name="{controller}" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
@@ -211,7 +217,7 @@ def make_l5x(controller):
 </Controller>
 </RSLogix5000Content>
 '''
-    with open(os.path.join(FIXTURES, controller + ".L5X"), "w", encoding="utf8", newline="\n") as f:
+    with open(os.path.join(folder or FIXTURES, controller + ".L5X"), "w", encoding="utf8", newline="\n") as f:
         f.write(doc)
 
 
@@ -335,6 +341,86 @@ def make_pid():
             bubble(380 + (i % 6) * 90, 560 - (i // 6) * 60, t)
         c.showPage()
     c.save()
+
+
+# --------------------------------------------------------------------------
+# The same invented plant, documented the way a different company would:
+# other PLC type names, other member names, other spreadsheet layouts and
+# another drawing numbering. Written into a temp folder by the tests (never
+# committed) to prove that a job is described by its config file alone.
+ALT_DRAWING = "7700-0000-0"          # drawing numbers look like 7700-0000-0101
+ALT_TYPES = {"AI": "AnalogInput", "AO": "AnalogOutput", "DI": "DigitalInput", "DOut": "DigitalOutput",
+             "PIDi": "LoopControl", "MTR": "Motor", "MTR_E300": "Motor", "VFD_753": "Drive",
+             "Trip_16": "Interlock", "Vlv": "Valve"}
+ALT_LIMITS = ("EUMin", "EUMax", "LimitLL", "LimitL", "LimitH", "LimitHH")
+ALT_RENAME = {"P5101_Trip1": "P_5101_FO", "SDV5109_Trip1": "SDV_5109_FO"}
+ALT_CONFIG = {
+    "udt_map": {"AnalogInput": "Analog In", "AnalogOutput": "Analog Out", "DigitalInput": "Digital In",
+                "DigitalOutput": "Digital Out", "LoopControl": "PID", "Motor": "Motor", "Drive": "Drive",
+                "Interlock": "Interlock", "Valve": "Valve"},
+    "udt_roles": {"analog": ["Analog In"], "pid": ["PID"], "motor": ["Motor", "Drive"], "valve": ["Valve"],
+                  "output": ["Digital Out"], "trip": ["Interlock"]},
+    "udt_order": ["Motor", "Drive", "Valve", "PID", "Analog Out", "Analog In", "Digital In", "Digital Out",
+                  "Interlock"],
+    "trip_suffix": "_FO$",
+    "pid_regex": "\\d{4}-\\d{4}-0*(\\d{3,4}[A-Z]?)(?![0-9])",
+    "pid_prefix": "",
+    "pid_bare_regex": "^0*(\\d{3,4}[A-Z]?)\\b",
+}
+
+
+def make_alt(folder):
+    """Writes the alternate-layout sources and their hmi_build/hmibuild_config.json."""
+    import json
+    import openpyxl
+    make_l5x("DEMO_PCS", folder, ALT_TYPES, ALT_LIMITS, ALT_RENAME)
+    make_l5x("DEMO_SCS", folder, ALT_TYPES, ALT_LIMITS, ALT_RENAME)
+
+    # IO list: two sheets, TAG / DRAWING NAME headings, range in one cell, limits with units
+    wb = openpyxl.Workbook()
+    by_system = {"PCS": wb.active, "SCS": wb.create_sheet("SAFETY IO")}
+    wb.active.title = "CONTROLLER IO"
+    wb.create_sheet("SETTINGS").append(["TAG", "not an IO list: no drawing column"])
+    for ws in by_system.values():
+        ws.append([None, None, "Customer:", "Demo Plant (invented)"])
+        ws.append([])
+        ws.append(["DRAWING NAME", "TAG", "FUNCTION", "AREA", "DESCRIPTION", "SYSTEM", "SIGNAL TYPE ", "RANGE",
+                   "HI HI ALARM", " HI ALARM", "LO ALARM", "LO LO ALARM"])
+    for tag, desc, pid, equip, system, iotype, lo, hi, units, ll, l, h, hh in IO_ROWS:
+        rng = f"{lo}-{hi} {units}" if lo is not None else "-"
+        lim = lambda v: f"{v} {units}" if v is not None else "-"
+        by_system[system].append([ALT_DRAWING + pid[2:] if pid else None, tag, tag.split("-")[0], equip, desc,
+                                  system, iotype, rng, lim(hh), lim(h), lim(l), lim(ll)])
+    _stamp(wb)
+    wb.save(os.path.join(folder, "Demo IO.xlsx"))
+
+    # C&E: effects stacked PID / DESC / TAG # / SIGNAL TYPE above a numbered header row
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "MATRIX"
+    lead = [None] * 6
+    ws.append(lead + ["PID"] + [e[2] for e in CE_EFFECTS])
+    ws.append(lead + ["DESC"] + [e[1] for e in CE_EFFECTS])
+    ws.append(lead + ["TAG #"] + [e[0] for e in CE_EFFECTS])
+    ws.append(lead + ["SIGNAL TYPE"] + ["DO"] * len(CE_EFFECTS))
+    ws.append(["PID", "SIGNAL TYPE", "TAG #", "CONDITION", "SETPOINT", "DESCRIPTION", "ITEM #"]
+              + list(range(1, len(CE_EFFECTS) + 1)))
+    n = 0
+    for c in CE_CAUSES:
+        if len(c) == 1:
+            ws.append([c[0]])
+            continue
+        n += 1
+        dev, crit, desc, timer, pid, system, acts = c
+        cond, _, setpoint = crit.partition(" ")
+        ws.append([pid[2:], "DI", dev, cond, setpoint or None, desc, n] + [a or None for a in acts])
+    _stamp(wb)
+    wb.save(os.path.join(folder, "Demo Cause Effect.xlsx"))
+
+    os.makedirs(os.path.join(folder, "hmi_build"), exist_ok=True)
+    cfg = dict(ALT_CONFIG)
+    with open(os.path.join(folder, "hmi_build", "hmibuild_config.json"), "w", encoding="utf8") as f:
+        json.dump(cfg, f, indent=2)
 
 
 def main():

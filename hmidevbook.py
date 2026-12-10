@@ -39,7 +39,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 APP = "HMIDEVBOOK"
-VERSION = "1.0.0"         # the one place the version is kept
+VERSION = "1.1.0"         # the one place the version is kept
 LOG_NAME = "hmidevbook.log"
 
 DEFAULT_CONFIG = {
@@ -77,10 +77,78 @@ DEFAULT_CONFIG = {
     },
     "standard_screens": ["Main Menu", "IO Networks", "Trend", "Alarms"],
     "ocr_dpi": 200,
-}
 
-UDT_ORDER = ["MTR", "MTR E300", "VFD_753", "Vlv", "PIDi", "AO", "AI", "DI", "DO",
-             "Trip_16", "FireDetect"]
+    # ---- schema: how this job's documents are laid out ---------------------
+    # Everything below can be changed per job in hmi_build/hmibuild_config.json.
+    # See "A job with different documents" in USER-GUIDE.txt.
+
+    # A bare sheet number with no drawing prefix, as C&E matrices write it.
+    "pid_bare_regex": r"^(\d{3}[A-Z]?)\b",
+    # The whole drawing number as printed on the P&ID sheets; group 1 is the
+    # sheet number. Blank means: letters/digits, dash, 1-4 letters, pid_regex.
+    "pid_drawing_regex": "",
+    # PLC structure members that hold the range and the four limits. The first
+    # name found in a tag is used.
+    "limit_members": {"EUMin": ["EUMin"], "EUMax": ["EUMax"],
+                      "LLLimit": ["LLLimit", "LimitLL"], "LLimit": ["LLimit", "LimitL"],
+                      "HLimit": ["HLimit", "LimitH"], "HHLimit": ["HHLimit", "LimitHH"]},
+    # A trip tag is named for what it trips plus this suffix (P5101_Trip1 -> P5101).
+    "trip_suffix": r"_Trip\d+$",
+    # What each Ignition UDT is, for the sheets that treat kinds differently.
+    "udt_roles": {"analog": ["AI"], "pid": ["PIDi"], "motor": ["MTR", "MTR E300", "VFD_753"],
+                  "valve": ["Vlv"], "output": ["DO"], "trip": ["Trip_16"]},
+    # Column and sort order of UDTs. Others follow in name order.
+    "udt_order": ["MTR", "MTR E300", "VFD_753", "Vlv", "PIDi", "AO", "AI", "DI", "DO",
+                  "Trip_16", "FireDetect"],
+    # IO list layouts, tried in order. A sheet is an IO list when one row in its
+    # first 15 holds a "tag" heading and a "pid" heading of the same layout.
+    # "sheets": [] reads the one best sheet; name sheets to read several.
+    # "range" is a single cell such as "0-1500 PSIG", used when there are no
+    # separate EU Min / EU Max columns.
+    "io_layouts": [
+        {"name": "instrument-tag", "sheets": [],
+         "columns": {"tag": ["INSTRUMENT TAG"], "desc": ["DESCRIPTION"], "pid": ["P&ID", "P&ID NO", "PID"],
+                     "equip": ["EQUIPMENT"], "system": ["CONTROL SYSTEM", "SYSTEM"],
+                     "iotype": ["I/O TYPE", "IO TYPE"], "rectype": ["RECORD TYPE"],
+                     "status": ["ASSIGNMENT STATUS"], "addr": ["PLC ADDRESS / INTERFACE", "PLC ADDRESS"],
+                     "eumin": ["EU MIN"], "eumax": ["EU MAX"], "units": ["EU UNITS", "UNITS"], "range": [],
+                     "ll": ["LL"], "l": ["L"], "h": ["H"], "hh": ["HH"], "loc": ["LOCATION"],
+                     "notes": ["NOTES"]}},
+        {"name": "tag-drawing", "sheets": [],
+         "columns": {"tag": ["TAG"], "desc": ["DESCRIPTION"], "pid": ["DRAWING NAME", "DRAWING", "DRAWING NO"],
+                     "equip": ["EQUIPMENT"], "system": ["SYSTEM"], "iotype": ["SIGNAL TYPE"],
+                     "rectype": ["FUNCTION"], "status": [], "addr": [],
+                     "eumin": [], "eumax": [], "units": [], "range": ["RANGE"],
+                     "ll": ["LO LO ALARM"], "l": ["LO ALARM"], "h": ["HI ALARM"], "hh": ["HI HI ALARM"],
+                     "loc": ["AREA"], "notes": ["REVISION COMMENT"]}},
+    ],
+    # C&E layouts, tried in order. A sheet is a C&E when one row in its first 20
+    # holds a "device" heading. That row is the header row.
+    #   header_also: headings that must be in that row too, when the "device"
+    #       heading also appears elsewhere on the sheet
+    #   criterion, setpoint, description, timer, pid, system: cause columns,
+    #       named in the header row
+    #   above: cause columns whose heading sits 1-3 rows above the header row
+    #   first_effect_after: heading of the last column before the effects
+    #       (blank: effects start after the last cause column)
+    #   effect_rows: where each effect column keeps its tag, P&ID, system and
+    #       description, counted in rows from the header row (0 = header row,
+    #       -2 = two rows above)
+    "ce_layouts": [
+        {"name": "field-device", "sheets": [], "device": ["FIELD DEVICE"], "header_also": [],
+         "criterion": ["CRITERION"], "setpoint": [], "description": ["DESCRIPTION"],
+         "timer": [], "pid": [], "system": [],
+         "above": {"timer": ["TIMER"], "pid": ["P&ID"], "system": ["SYSTEM"]},
+         "first_effect_after": [],
+         "effect_rows": {"tag": 0, "system": -1, "pid": -2, "desc": -3}},
+        {"name": "tag-number", "sheets": [], "device": ["TAG #", "TAG NO", "TAG NO."], "header_also": ["CONDITION"],
+         "criterion": ["CONDITION"], "setpoint": ["SETPOINT"], "description": ["DESCRIPTION"],
+         "timer": ["TIMER", "DELAY"], "pid": ["PID", "P&ID"], "system": ["SYSTEM"],
+         "above": {},
+         "first_effect_after": ["ITEM #", "ITEM"],
+         "effect_rows": {"tag": -2, "desc": -3, "pid": -4}},
+    ],
+}
 
 
 # --------------------------------------------------------------------------
@@ -101,6 +169,36 @@ def num(v):
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def numq(v):
+    """A number, or the number a cell starts with: '1050 PSIG' -> 1050.0"""
+    n = num(v)
+    if n is None and isinstance(v, str):
+        m = re.match(r"\s*([-+]?\d+(?:\.\d+)?)(?![\d.])", v)
+        n = float(m.group(1)) if m else None
+    return n
+
+
+def parse_range(v):
+    """'0-1500 PSIG' / '-20 to 130 °F' -> (0.0, 1500.0, 'PSIG')"""
+    m = re.match(r"\s*([-+]?\d+(?:\.\d+)?)\s*(?:-|–|TO|/)\s*([-+]?\d+(?:\.\d+)?)\s*(.*)$", clean(v), re.I)
+    return (float(m.group(1)), float(m.group(2)), m.group(3).strip()) if m else (None, None, "")
+
+
+def names(v):
+    """A heading setting (one name or a list) -> list of upper case names."""
+    if not v:
+        return []
+    return [clean(x).upper() for x in ([v] if isinstance(v, str) else v)]
+
+
+def col_of(hdr, v):
+    """Index of the first of these headings in the header row, or None."""
+    for n in names(v):
+        if n in hdr:
+            return hdr.index(n)
+    return None
 
 
 def say_console(s):
@@ -175,12 +273,13 @@ def expand_tags(text):
 # --------------------------------------------------------------------------
 # readers
 # --------------------------------------------------------------------------
-LIMIT_MEMBERS = ("EUMin", "EUMax", "LLLimit", "LLimit", "HLimit", "HHLimit")
-
-
 def read_l5x(path, cfg, log):
     """Controller-scope tags with data type, description and limits."""
     tags, stack, ctrl = [], [], None
+    member = {}                         # PLC member name -> the name used in here
+    for canon_name, plc_names in cfg["limit_members"].items():
+        for i, n in enumerate([plc_names] if isinstance(plc_names, str) else plc_names):
+            member.setdefault(n, (canon_name, i))
     cur = None
     for ev, el in ET.iterparse(path, events=("start", "end")):
         if ev == "start":
@@ -195,9 +294,12 @@ def read_l5x(path, cfg, log):
             d = el.find("Description")
             t = {"name": el.get("Name"), "dt": el.get("DataType") or "",
                  "desc": (d.text or "").strip() if d is not None else ""}
+            rank = {}
             for m in el.iter("DataValueMember"):
-                if m.get("Name") in LIMIT_MEMBERS and m.get("Name") not in t:
-                    t[m.get("Name")] = num(m.get("Value"))
+                hit = member.get(m.get("Name"))
+                if hit and hit[1] < rank.get(hit[0], 99):
+                    rank[hit[0]] = hit[1]
+                    t[hit[0]] = num(m.get("Value"))
             tags.append(t)
             cur = None
             el.clear()
@@ -215,64 +317,84 @@ def _sheet_rows(ws, limit=None):
         yield list(r)
 
 
-def classify_xlsx(path):
+def io_header(rows, lay):
+    """Row index of this layout's header row in the first 15 rows, or None."""
+    c = lay.get("columns", {})
+    for i, r in enumerate(rows[:15]):
+        cells = [clean(x).upper() for x in r if x is not None]
+        if any(n in cells for n in names(c.get("tag"))) and any(n in cells for n in names(c.get("pid"))):
+            return i
+    return None
+
+
+def ce_header(rows, lay):
+    for i, r in enumerate(rows[:20]):
+        cells = [clean(x).upper() for x in r if x is not None]
+        if any(n in cells for n in names(lay.get("device"))) and all(n in cells for n in names(lay.get("header_also"))):
+            return i
+    return None
+
+
+def _wanted(lay, title):
+    return not lay.get("sheets") or clean(title).upper() in names(lay["sheets"])
+
+
+def classify_xlsx(path, cfg=None):
+    """-> ('io' | 'ce' | None, sheet name)"""
     import openpyxl
+    cfg = cfg or DEFAULT_CONFIG
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     except Exception:
         return None, None
     best = (None, None, 0)
-    for ws in wb.worksheets:
-        for i, r in enumerate(_sheet_rows(ws, 15)):
-            cells = [clean(c).upper() for c in r if c is not None]
-            if "FIELD DEVICE" in cells:
-                wb.close()
+    try:
+        for ws in wb.worksheets:
+            rows = list(_sheet_rows(ws, 20))
+            if any(_wanted(lay, ws.title) and ce_header(rows, lay) is not None for lay in cfg["ce_layouts"]):
                 return "ce", ws.title
-            if "INSTRUMENT TAG" in cells and any(c in ("P&ID", "P&ID NO", "PID") for c in cells):
+            if any(_wanted(lay, ws.title) and io_header(rows, lay) is not None for lay in cfg["io_layouts"]):
                 n = ws.max_row or 0
                 # prefer the master / first full list
                 score = n + (100000 if "MASTER" in ws.title.upper() else 0)
                 if score > best[2]:
                     best = ("io", ws.title, score)
-    wb.close()
+    finally:
+        wb.close()
     return best[0], best[1]
-
-
-IO_COLS = {
-    "tag": ["INSTRUMENT TAG", "TAG"], "desc": ["DESCRIPTION"], "pid": ["P&ID", "P&ID NO", "PID"],
-    "equip": ["EQUIPMENT"], "system": ["CONTROL SYSTEM", "SYSTEM"], "iotype": ["I/O TYPE", "IO TYPE"],
-    "rectype": ["RECORD TYPE"], "status": ["ASSIGNMENT STATUS"], "addr": ["PLC ADDRESS / INTERFACE", "PLC ADDRESS"],
-    "eumin": ["EU MIN"], "eumax": ["EU MAX"], "units": ["EU UNITS", "UNITS"],
-    "ll": ["LL"], "l": ["L"], "h": ["H"], "hh": ["HH"], "loc": ["LOCATION"], "notes": ["NOTES"],
-}
 
 
 def read_iolist(path, sheet, cfg, log):
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    ws = wb[sheet]
-    rows = list(_sheet_rows(ws))
+    book = {ws.title: list(_sheet_rows(ws)) for ws in wb.worksheets
+            if ws.title == sheet or any(lay.get("sheets") and _wanted(lay, ws.title) for lay in cfg["io_layouts"])}
     wb.close()
-    h = next(i for i, r in enumerate(rows[:15]) if "INSTRUMENT TAG" in [clean(c).upper() for c in r])
-    hdr = [clean(c).upper() for c in rows[h]]
-    col = {}
-    for k, names in IO_COLS.items():
-        for n in names:
-            if n in hdr:
-                col[k] = hdr.index(n)
-                break
-    out = []
-    for r in rows[h + 1:]:
-        g = lambda k: r[col[k]] if k in col and col[k] < len(r) else None
-        tag = clean(g("tag"))
-        if not tag or tag == "0" or tag.upper() == "SPARE":
-            continue
-        out.append({"tag": tag, "key": key(tag), "desc": clean(g("desc")), "pid": pid_of(g("pid"), cfg),
-                    "equip": clean(g("equip")), "system": clean(g("system")), "iotype": clean(g("iotype")),
-                    "rectype": clean(g("rectype")), "addr": clean(g("addr")),
-                    "eumin": num(g("eumin")), "eumax": num(g("eumax")), "units": clean(g("units")),
-                    "ll": num(g("ll")), "l": num(g("l")), "h": num(g("h")), "hh": num(g("hh"))})
-    log(f"  {os.path.basename(path)} [{sheet}]: {len(out)} IO list points")
+    lay = next(l for l in cfg["io_layouts"] if _wanted(l, sheet) and io_header(book[sheet], l) is not None)
+    todo = [t for t in book if _wanted(lay, t) and io_header(book[t], lay) is not None] if lay.get("sheets") else [sheet]
+    out, seen = [], set()
+    for title in todo:
+        rows = book[title]
+        h = io_header(rows, lay)
+        hdr = [clean(c).upper() for c in rows[h]]
+        col = {k: col_of(hdr, v) for k, v in lay["columns"].items()}
+        col = {k: v for k, v in col.items() if v is not None}
+        for r in rows[h + 1:]:
+            g = lambda k: r[col[k]] if k in col and col[k] < len(r) else None
+            tag = clean(g("tag"))
+            if not tag or tag in ("0", "-") or tag.upper() == "SPARE" or (key(tag), title) in seen:
+                continue
+            seen.add((key(tag), title))
+            rec = {"tag": tag, "key": key(tag), "desc": clean(g("desc")), "pid": pid_of(g("pid"), cfg),
+                   "equip": clean(g("equip")), "system": clean(g("system")), "iotype": clean(g("iotype")),
+                   "rectype": clean(g("rectype")), "addr": clean(g("addr")),
+                   "eumin": numq(g("eumin")), "eumax": numq(g("eumax")), "units": clean(g("units")),
+                   "ll": numq(g("ll")), "l": numq(g("l")), "h": numq(g("h")), "hh": numq(g("hh"))}
+            if rec["eumin"] is None and rec["eumax"] is None and "range" in col:
+                lo, hi, units = parse_range(g("range"))
+                rec["eumin"], rec["eumax"], rec["units"] = lo, hi, rec["units"] or units
+            out.append(rec)
+    log(f"  {os.path.basename(path)} [{', '.join(todo)}]: {len(out)} IO list points  (layout: {lay.get('name', '?')})")
     return out
 
 
@@ -281,10 +403,11 @@ def pid_of(v, cfg):
     s = clean(v).upper()
     if not s or s in ("0", "NONE"):
         return ""
-    m = re.search(cfg["pid_regex"], s)
-    if m:
-        return cfg["pid_prefix"] + m.group(1)
-    m = re.match(r"^(\d{3}[A-Z]?)\b", s)
+    for rx in ([cfg["pid_regex"]] if isinstance(cfg["pid_regex"], str) else cfg["pid_regex"]):
+        m = re.search(rx, s)
+        if m:
+            return cfg["pid_prefix"] + m.group(1)
+    m = re.match(cfg["pid_bare_regex"], s)
     return cfg["pid_prefix"] + m.group(1) if m else ""
 
 
@@ -294,47 +417,65 @@ def read_ce(path, sheet, cfg, log):
     ws = wb[sheet]
     rows = list(_sheet_rows(ws))
     wb.close()
-    h = next(i for i, r in enumerate(rows[:20]) if "FIELD DEVICE" in [clean(c).upper() for c in r])
+    lay = next(l for l in cfg["ce_layouts"] if _wanted(l, sheet) and ce_header(rows, l) is not None)
+    h = ce_header(rows, lay)
     hdr = [clean(c).upper() for c in rows[h]]
-    c_dev = hdr.index("FIELD DEVICE")
-    c_crit = hdr.index("CRITERION") if "CRITERION" in hdr else c_dev + 1
-    c_desc = hdr.index("DESCRIPTION") if "DESCRIPTION" in hdr else c_dev + 2
+    c_dev = col_of(hdr, lay["device"])
+    c_crit = col_of(hdr, lay.get("criterion"))
+    c_crit = c_dev + 1 if c_crit is None else c_crit
+    c_desc = col_of(hdr, lay.get("description"))
+    c_desc = c_dev + 2 if c_desc is None else c_desc
+    c_set = col_of(hdr, lay.get("setpoint"))
 
     def find_above(label):
         for up in range(1, 4):
             rr = [clean(c).upper() for c in rows[h - up]] if h - up >= 0 else []
-            if label in rr:
-                return rr.index(label), h - up
-        return None, None
-    c_timer, _ = find_above("TIMER")
-    c_pid, r_pid = find_above("P&ID")
-    c_sys, r_sys = find_above("SYSTEM")
-    first_eff = max(x for x in (c_desc, c_timer or 0, c_pid or 0, c_sys or 0)) + 1
+            c = col_of(rr, label)
+            if c is not None:
+                return c
+        return None
+
+    def cause_col(k):
+        c = col_of(hdr, lay.get(k))
+        return c if c is not None else find_above(lay.get("above", {}).get(k))
+    c_timer, c_pid, c_sys = cause_col("timer"), cause_col("pid"), cause_col("system")
+    first_eff = col_of(hdr, lay.get("first_effect_after"))
+    if first_eff is None:
+        first_eff = max(x for x in (c_desc, c_timer or 0, c_pid or 0, c_sys or 0))
+    first_eff += 1
+    er = lay.get("effect_rows", {})
+    r_tag = h + er.get("tag", 0)
+    width = max(len(r) for r in rows[max(0, h - 6):h + 1])
     effects = []
-    for c in range(first_eff, len(rows[h])):
-        t = clean(rows[h][c])
+    for c in range(first_eff, width):
+        def g(k, c=c):
+            if k not in er or not 0 <= h + er[k] < len(rows) or c >= len(rows[h + er[k]]):
+                return ""
+            return clean(rows[h + er[k]][c])
+        t = g("tag")
         if not t:
             continue
-        g = lambda rr: clean(rows[rr][c]) if rr is not None and 0 <= rr < len(rows) and c < len(rows[rr]) else ""
-        effects.append({"col": c, "tag": t, "keys": expand_tags(t), "pid": pid_of(g(h - 2), cfg),
-                        "system": g(h - 1), "desc": g(h - 3)})
+        effects.append({"col": c, "tag": t, "keys": expand_tags(t), "pid": pid_of(g("pid"), cfg),
+                        "system": g("system"), "desc": g("desc")})
     causes, group = [], ""
-    for r in rows[h + 1:]:
-        dev = clean(r[c_dev]) if c_dev < len(r) else ""
+    for r in rows[max(h, r_tag) + 1:]:
+        at = lambda c: clean(r[c]) if c is not None and c < len(r) else ""
+        dev = at(c_dev)
         if not dev:
             if r and clean(r[0]) and not any(clean(x) for x in r[1:8]):
                 group = clean(r[0])
             continue
         acts = {}
         for e in effects:
-            v = clean(r[e["col"]]) if e["col"] < len(r) else ""
+            v = at(e["col"])
             if v:
                 acts[e["col"]] = v
-        causes.append({"tag": dev, "keys": expand_tags(dev), "crit": clean(r[c_crit]), "desc": clean(r[c_desc]),
-                       "timer": clean(r[c_timer]) if c_timer is not None else "",
-                       "pid": pid_of(r[c_pid], cfg) if c_pid is not None else "",
-                       "system": clean(r[c_sys]) if c_sys is not None else "", "group": group, "acts": acts})
-    log(f"  {os.path.basename(path)} [{sheet}]: {len(causes)} causes, {len(effects)} effects")
+        causes.append({"tag": dev, "keys": expand_tags(dev), "crit": clean(at(c_crit) + " " + at(c_set)),
+                       "desc": at(c_desc), "timer": at(c_timer),
+                       "pid": pid_of(r[c_pid], cfg) if c_pid is not None and c_pid < len(r) else "",
+                       "system": at(c_sys), "group": group, "acts": acts})
+    log(f"  {os.path.basename(path)} [{sheet}]: {len(causes)} causes, {len(effects)} effects"
+        f"  (layout: {lay.get('name', '?')})")
     return {"causes": causes, "effects": effects}
 
 
@@ -465,7 +606,8 @@ NOT_NAME = re.compile(r"^(ON\s*/\s*OFF|RUN|STATUS|NOTE|SKID|TO |FROM |SEE |BY |T
 def parse_pid(pages, cfg, log):
     """-> sheets {pid: {'page','title','skid'}}, equipment [{tag,name,pid,...}]"""
     pre = cfg["pid_prefix"]
-    full = re.compile(r"[A-Z0-9/]+-[A-Z]{1,4}-?" + cfg["pid_regex"] + r"(?![0-9])")
+    one = cfg["pid_regex"] if isinstance(cfg["pid_regex"], str) else cfg["pid_regex"][0]
+    full = re.compile(cfg.get("pid_drawing_regex") or (r"[A-Z0-9/]+-[A-Z]{1,4}-?" + one + r"(?![0-9])"))
 
     def fm(text):       # drawing fonts read with odd dashes: normalise, then match
         t = re.sub(r"\s*-+\s*", "-", re.sub(r"[\u2010-\u2015_~]", "-", text.upper()))
@@ -492,7 +634,8 @@ def parse_pid(pages, cfg, log):
         if tb:
             page_guess.append(pre + max(tb, key=lambda x: x[0][1] + x[0][0])[1].group(1))
         else:                           # unreadable number: keep the rough read for matching
-            rough = [re.search(pre + r"(\d{3,6}[A-Z]?)\s*$", fm(l[4])[1]) for l in pg["lines"] if l[1] > 0.8 and l[0] > 0.6]
+            rough = [re.search(re.escape(pre) + r"(\d{3,6}[A-Z]?)\s*$", fm(l[4])[1]) for l in pg["lines"]
+                     if pre and l[1] > 0.8 and l[0] > 0.6]
             rough = [r for r in rough if r]
             page_guess.append(pre + rough[-1].group(1) if rough else None)
     order = sorted(index_titles, key=pid_sort)
@@ -529,13 +672,13 @@ def parse_pid(pages, cfg, log):
                 j -= 1
         for p in range(n):              # a sheet the index does not list keeps its own read
             if page_pid[p] is None and page_guess[p] and page_guess[p] not in page_pid \
-                    and re.fullmatch(pre + r"\d{3}[A-Z]?", page_guess[p]):
+                    and re.fullmatch(re.escape(pre) + r"\d{3,4}[A-Z]?", page_guess[p]):
                 page_pid[p] = page_guess[p]
         fixed = sum(1 for a, b in zip(page_pid, page_guess) if a and a != b)
         if fixed:
             log(f"  P&ID: {fixed} sheet numbers corrected from the drawing index order")
     else:
-        page_pid = [g if g and re.fullmatch(pre + r"\d{3}[A-Z]?", g) else None for g in page_guess]
+        page_pid = [g if g and re.fullmatch(re.escape(pre) + r"\d{3,4}[A-Z]?", g) else None for g in page_guess]
     for pno, pg in enumerate(pages):
         lines, nums, pid = pg["lines"], page_nums[pno], page_pid[pno]
         if not pid or pid in sheets:
@@ -613,8 +756,25 @@ def camel(s):
     return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", s) if w)
 
 
-def discover(folder, log):
-    found = {"l5x": [], "io": None, "ce": None, "pdf": []}
+def load_config(folder, write=False):
+    """Defaults, overlaid with hmi_build/hmibuild_config.json when it exists.
+    A key in the file replaces the default of the same name."""
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    cfgp = os.path.join(folder, "hmi_build", "hmibuild_config.json")
+    if os.path.exists(cfgp):
+        with open(cfgp, encoding="utf8") as f:
+            try:
+                cfg.update(json.load(f))
+            except ValueError as e:
+                raise RuntimeError(f"hmi_build/hmibuild_config.json is not valid JSON: {e}")
+    elif write:
+        with open(cfgp, "w", encoding="utf8") as f:
+            json.dump(cfg, f, indent=2)
+    return cfg
+
+
+def discover(folder, log, cfg=None):
+    found = {"l5x": [], "io": None, "ce": None, "pdf": [], "xlsx": []}
     for fn in sorted(os.listdir(folder)):
         p = os.path.join(folder, fn)
         if not os.path.isfile(p) or fn.startswith("~$"):
@@ -623,7 +783,8 @@ def discover(folder, log):
         if low.endswith(".l5x"):
             found["l5x"].append(p)
         elif low.endswith((".xlsx", ".xlsm")):
-            kind, sheet = classify_xlsx(p)
+            kind, sheet = classify_xlsx(p, cfg)
+            found["xlsx"].append(fn)
             if kind == "io" and not found["io"]:
                 found["io"] = (p, sheet)
             elif kind == "ce" and not found["ce"]:
@@ -643,28 +804,28 @@ def build(folder, log=None, use_ocr=True):
     folder = os.path.abspath(folder)
     outdir = os.path.join(folder, "hmi_build")
     os.makedirs(outdir, exist_ok=True)
-    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    cfgp = os.path.join(outdir, "hmibuild_config.json")
-    if os.path.exists(cfgp):
-        with open(cfgp, encoding="utf8") as f:
-            cfg.update(json.load(f))
-    else:
-        with open(cfgp, "w", encoding="utf8") as f:
-            json.dump(cfg, f, indent=2)
+    cfg = load_config(folder, write=True)
 
     log(f"{APP} {VERSION}")
     log(f"Folder: {folder}")
-    src = discover(folder, log)
+    src = discover(folder, log, cfg)
     if not src["l5x"]:
         raise RuntimeError("No .L5X file found in the folder. The PLC export is required.")
     log("Reading sources")
     plcs = [read_l5x(p, cfg, log) for p in src["l5x"]]
     io = read_iolist(src["io"][0], src["io"][1], cfg, log) if src["io"] else []
     ce = read_ce(src["ce"][0], src["ce"][1], cfg, log) if src["ce"] else {"causes": [], "effects": []}
+    looked = f" Workbooks looked at: {', '.join(src['xlsx'])}." if src["xlsx"] else " There is no xlsx in the folder."
     if not src["io"]:
-        log("  no IO list found (xlsx with an 'Instrument Tag' column)")
+        want = " or ".join("'" + "' + '".join(names(l["columns"].get(k))[0] for k in ("tag", "pid")) + "'"
+                           for l in cfg["io_layouts"] if l["columns"].get("tag") and l["columns"].get("pid"))
+        log(f"  no IO list found: no sheet has a heading row with {want}.{looked}")
+        log("  If this job's IO list is laid out differently, add its headings to io_layouts in")
+        log("  hmi_build/hmibuild_config.json (see USER-GUIDE.txt).")
     if not src["ce"]:
-        log("  no C&E found (xlsx with a 'FIELD DEVICE' column)")
+        want = " or ".join(f"'{names(l['device'])[0]}'" for l in cfg["ce_layouts"] if l.get("device"))
+        log(f"  no C&E found: no sheet has a heading row with {want}.{looked}")
+        log("  A different layout can be described in ce_layouts in hmi_build/hmibuild_config.json.")
     pages = []
     for p in src["pdf"]:
         pages += read_pid_pages(p, cfg, log, use_ocr)
@@ -721,7 +882,7 @@ def build(folder, log=None, use_ocr=True):
         return sorted(counter.items(), key=lambda kv: (-kv[1], -near.get(kv[0], 0), pid_sort(kv[0])))[0][0]
 
     def locate(name, desc):
-        k = key(re.sub(r"_Trip\d+$", "", name, flags=re.I))
+        k = key(re.sub(cfg["trip_suffix"], "", name, flags=re.I))
         sp = split_tag(k)
         hit = by_key.get(k)
         if hit and hit[0] and hit[1] == "IO list":
@@ -781,6 +942,11 @@ def build(folder, log=None, use_ocr=True):
                             "desc": (rec["desc"] if rec and rec["desc"] else clean(t["desc"])),
                             "plc": t})
     log(f"Devices found in the PLC exports: {len(devices)}  (modules: {len(modules)})")
+    if unmapped and len(devices) < sum(unmapped.values()):
+        log("  PLC data types that are not in udt_map (the most used): "
+            + ", ".join(f"{dt} ({n})" for dt, n in unmapped.most_common(12)))
+        log("  If any of these are devices, add them to udt_map in hmi_build/hmibuild_config.json and build")
+        log("  again. They are all listed on the Exceptions sheet.")
 
     # ---- screen plan ---------------------------------------------------
     used = collections.Counter(d["pid"] for d in devices if d["pid"])
@@ -1004,13 +1170,16 @@ def fill_sheet(ws, rows, widths=None, wrap_cols=()):
             row[0].alignment = Alignment(wrap_text=True, vertical="top")
 
 
-def udt_rank(u):
-    return UDT_ORDER.index(u) if u in UDT_ORDER else 99
 
 
 def write_workbook(path, R, log):
     import openpyxl
     cfg, screens, devices = R["cfg"], R["screens"], R["devices"]
+    UDT_ORDER = list(cfg["udt_order"])
+    UDT_ORDER += sorted({d["udt"] for d in devices} - set(UDT_ORDER))
+    udt_rank = UDT_ORDER.index
+    role = lambda r: tuple(cfg["udt_roles"].get(r, []))
+    untrip = lambda name: key(re.sub(cfg["trip_suffix"], "", name, flags=re.I))
     wb = openpyxl.Workbook()
     eq_by_pid = collections.defaultdict(list)
     for e in R["equipment"]:
@@ -1068,7 +1237,7 @@ def write_workbook(path, R, log):
         sp = split_tag(e["key"]) or ("", "", "")
         v = R["plan"].get(e["pid"], {})
         d = dev_by_key.get(e["key"]) or next((x for x in devices if x["key"].startswith(e["key"])
-                                              and x["udt"] in ("MTR", "MTR E300", "VFD_753")), None)
+                                              and x["udt"] in role("motor")), None)
         rows.append([e["tag"], e["name"], cfg["equipment_types"].get(sp[0], ""), sid.get(v.get("screen"), ""),
                      v.get("screen", ""), e["pid"], e["skid"], e["power"], e["notes"],
                      d["name"] if d else "", d["udt"] if d else ""])
@@ -1090,8 +1259,8 @@ def write_workbook(path, R, log):
              "Criterion", "Cause Description", "Action", "Timer", "Cause System"]]
     trip_by_base = collections.defaultdict(list)
     for d in devices:
-        if d["udt"] == "Trip_16":
-            trip_by_base[key(re.sub(r"_Trip\d+$", "", d["name"], flags=re.I))].append(d["name"])
+        if d["udt"] in role("trip"):
+            trip_by_base[untrip(d["name"])].append(d["name"])
     for e in R["ce"]["effects"]:
         trips = sorted({t for k in e["keys"] for t in trip_by_base.get(k, [])})
         scr = R["plan"].get(e["pid"], {}).get("screen", "")
@@ -1116,14 +1285,14 @@ def write_workbook(path, R, log):
             if c["crit"] and c["crit"] not in crit[R["canon"](k)]:
                 crit[R["canon"](k)].append(c["crit"])
     for d in sorted(devices, key=lambda d: d["name"]):
-        if d["udt"] not in ("AI", "PIDi"):
+        if d["udt"] not in role("analog") + role("pid"):
             continue
         r, t = d["rec"] or {}, d["plc"]
         chk = []
         if r.get("eumax") is not None and t.get("EUMax") is not None and (
                 abs(r["eumax"] - t["EUMax"]) > 1e-6 or abs((r.get("eumin") or 0) - (t.get("EUMin") or 0)) > 1e-6):
             chk.append("range differs")
-        if d["udt"] == "AI" and not r:
+        if d["udt"] in role("analog") and not r:
             chk.append("not on IO list")
         rows.append([d["name"], d["udt"], f"[{d['topic']}]", d["screen"], d["desc"], r.get("units", ""),
                      r.get("eumin"), r.get("eumax"), t.get("EUMin"), t.get("EUMax"),
@@ -1153,7 +1322,7 @@ def write_workbook(path, R, log):
             rows.append(["Placed by number only", d["name"], f"{d['screen']} ({d['pid']}); {d['desc']}",
                          "Confirm the screen"])
     for d in devices:
-        sp = split_tag(key(re.sub(r"_Trip\d+$", "", d["name"], flags=re.I)))
+        sp = split_tag(untrip(d["name"]))
         near = R["num_idx"].get(sp[1], {}) if sp else {}
         if d["pid"] and near and d["why"].startswith(("IO list", "C&E")):
             best = max(near, key=near.get)
@@ -1162,7 +1331,7 @@ def write_workbook(path, R, log):
                              f"{d['why']} says {d['pid']}; the other {sp[1]} tags are on {best}", "Confirm. Use a Tag Override if the screen is wrong"])
     dev_keys = {d["key"] for d in devices} | {R["canon"](d["key"]) for d in devices}
     dev_nums = {(split_tag(d["key"]) or ("", "", ""))[1] + (split_tag(d["key"]) or ("", "", ""))[2]: d["name"]
-                for d in devices if d["udt"] in ("MTR", "MTR E300", "VFD_753", "Vlv", "DO")}
+                for d in devices if d["udt"] in role("motor") + role("valve") + role("output")}
     for r in R["io"]:
         if r["key"] in dev_keys or R["canon"](r["key"]) in dev_keys:
             continue
@@ -1263,7 +1432,7 @@ def sources_line(folder):
     if not os.path.isdir(folder):
         return "Folder not found."
     try:
-        f = discover(folder, None)
+        f = discover(folder, None, load_config(folder))
     except Exception as e:
         return f"Could not read the folder: {e}"
     n = len(f["l5x"])

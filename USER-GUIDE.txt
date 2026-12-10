@@ -1,4 +1,4 @@
-HMIDEVBOOK 1.0.0
+HMIDEVBOOK 1.1.0
 ================
 
 What it does
@@ -20,8 +20,9 @@ Three things to know first
 Put these in one folder
 -----------------------
   *.L5X            Studio 5000 export, one per controller (required)
-  IO list .xlsx    any workbook with "Instrument Tag" and "P&ID" columns
-  C&E .xlsx        any workbook with a "FIELD DEVICE" column
+  IO list .xlsx    a workbook in one of the known layouts
+  C&E .xlsx        a workbook in one of the known layouts
+                   (see "A job with different documents")
   P&ID .pdf        optional
 
 Run it
@@ -44,7 +45,7 @@ It writes a subfolder named hmi_build
   <project>_HMI_Build_Workbook.xlsx
   <project>_ignition_tags.json     tag import, one folder per screen
   screen_plan.xlsx                 the one file you edit
-  hmibuild_config.json             type map and other settings
+  hmibuild_config.json             how this job's documents are laid out
   hmidevbook.log                   the log of the last run
 
 Close the workbook and the screen plan in Excel before you build
@@ -73,6 +74,83 @@ Sheet "Tag Overrides": PLC tag, screen name. Wildcards work (ESD_*).
 Once the file exists it is read on every run and never rewritten.
 Delete screen_plan.xlsx to get a fresh proposal.
 Check the Exceptions sheet of the workbook after every run.
+
+A job with different documents
+------------------------------
+Every company lays out its IO list, C&E and PLC program its own way.
+How this job's documents are laid out is written in one file:
+  hmi_build\hmibuild_config.json
+The first build of a folder writes it with the built-in settings.
+Edit it in Notepad, save, build again. A setting in the file replaces
+the built-in setting of the same name. To reuse a job's settings on
+the next job from the same company, copy the file into the new
+folder's hmi_build before the first build. Delete the file to go back
+to the built-in settings. The log names the layout it used for each
+document, and says what it looked for when it finds none.
+
+PLC program (L5X)
+  udt_map         PLC data type : Ignition UDT. A tag is a device only
+                  if its data type is listed here. After a first build
+                  the log and the Exceptions sheet list the data types
+                  that are not mapped, most used first.
+  module_map      PLC data type of IO modules : module UDT.
+  ignore_tags     tag name patterns to leave out (spares, test tags).
+  topics          controller name : topic, when the text after the
+                  last underscore is not the topic.
+  limit_members   which members of the PLC structure hold the range
+                  and the four limits (LimitHH or HHLimit, and so on).
+  trip_suffix     the ending that makes a trip tag out of the tag it
+                  trips: _Trip1, _FO ...
+  udt_roles       which of your UDTs are analog, pid, motor, valve,
+                  output, trip. Setpoints, Trips and the Equipment
+                  Master use this.
+  udt_order       the order UDTs are listed in.
+
+P&ID numbers
+  pid_regex          how a sheet number appears in a drawing number;
+                     the part in brackets is the sheet number.
+                     One pattern or a list of patterns.
+  pid_prefix         put in front of the sheet number (PD, or nothing).
+  pid_bare_regex     a sheet number written alone, as in a C&E.
+  pid_drawing_regex  the full drawing number as printed on the sheets.
+
+IO list: io_layouts
+  A list of layouts, tried in order. A sheet is the IO list when one
+  of its first 15 rows has a "tag" heading and a "pid" heading of the
+  same layout. Under "columns", each entry lists the headings your
+  list may use for that column:
+    tag pid desc equip system iotype eumin eumax units ll l h hh
+    range    one cell holding "0-1500 PSIG", used when there are no
+             separate minimum and maximum columns
+  A limit cell may carry units ("1050 PSIG"); the number is taken.
+  "sheets": [] reads the one fullest sheet. Name sheets there to read
+  several: "sheets": ["CONTROLLER IO", "LOCAL CONTROL PANEL IO"].
+  Two layouts are built in: instrument-tag (Instrument Tag, P&ID) and
+  tag-drawing (TAG, DRAWING NAME, SIGNAL TYPE, RANGE, HI HI ALARM).
+
+C&E: ce_layouts
+  A list of layouts, tried in order. A sheet is the C&E when one of
+  its first 20 rows has the "device" heading; that row is the header
+  row.
+    device              heading of the cause tag column
+    header_also         headings that must be in the same row
+    criterion setpoint description timer pid system
+                        headings of the other cause columns
+    above               cause columns whose heading is 1 to 3 rows
+                        above the header row
+    first_effect_after  heading of the last column before the effects
+    effect_rows         where each effect column keeps its tag, pid,
+                        system and desc, counted in rows from the
+                        header row: 0 is the header row, -2 is two
+                        rows above it
+  Two layouts are built in: field-device (FIELD DEVICE, effect tags in
+  the header row) and tag-number (TAG #, CONDITION, SETPOINT, effect
+  tags two rows above a numbered header row).
+  One sheet is read. Vendor package matrices on other sheets, each in
+  its own form, are not read.
+
+Patterns are regular expressions. In the file a backslash is written
+twice: \\d means a digit.
 
 P&ID text
 ---------
@@ -106,7 +184,7 @@ What has and has not been tried
 The reading and placement logic was scored against one real job, from
 the Linux command line. The Windows program and its window are checked
 by automated tests on an invented demo plant each time it is built.
-As of 1.0.0 nobody has used the window by hand on a real job. Check
+As of 1.1.0 nobody has used the window by hand on a real job. Check
 the workbook against your documents before you rely on it.
 
 From source (for developers)

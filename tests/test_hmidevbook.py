@@ -80,7 +80,7 @@ def test_units():
 
 
 def test_version():
-    assert h.VERSION == "1.0.0" or h.VERSION.count(".") == 2, h.VERSION
+    assert h.VERSION.count(".") == 2, h.VERSION
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "hmidevbook.py"), "--version"],
                        capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.strip() == f"HMIDEVBOOK {h.VERSION}", (r.stdout, r.stderr)
@@ -229,6 +229,84 @@ def test_run_and_log_file():
     line = h.sources_line(FIXTURES)
     for part in ("2 L5X", "IO list (Demo_Plant_IO_List.xlsx)", "C&E (Demo_Plant_CE.xlsx)", "P&ID (Demo_Plant_PID.pdf)"):
         assert part in line, line
+
+
+def test_other_schema():
+    """The same plant in another company's layouts, described by the config file alone."""
+    import openpyxl
+    with tempfile.TemporaryDirectory() as td:
+        d = os.path.join(td, "alt")
+        os.makedirs(d)
+        fx.make_alt(d)
+        line = h.sources_line(d)
+        assert "IO list (Demo IO.xlsx)" in line and "C&E (Demo Cause Effect.xlsx)" in line, line
+        seen = []
+        r = h.run(d, seen.append)
+        assert r, seen
+        said = "\n".join(seen)
+        assert "[CONTROLLER IO]" in said and "(layout: tag-drawing)" in said, said
+        assert f"{sum(1 for c in fx.CE_CAUSES if len(c) > 1)} causes, {len(fx.CE_EFFECTS)} effects  (layout: tag-number)" in said
+        wb = openpyxl.load_workbook(r["workbook"])
+        tags = {x["PLC Tag"]: x for x in table(wb["Screen Tags"])}
+        assert len(tags) == len(fx.DEVICES)
+        for ctrl, name, dt, desc, limits, pid in fx.DEVICES:
+            x = tags[fx.ALT_RENAME.get(name, name)]
+            assert x["UDT"] == fx.ALT_CONFIG["udt_map"][fx.ALT_TYPES[dt]], (name, x["UDT"])
+        t = tags["PIT_5101"]
+        assert (t["P&ID"], t["Units"], t["EU Min"], t["EU Max"], t["LL"], t["HH"]) == ("101", "PSIG", 0, 300, 20, 270), t
+        assert tags["TT_5103"]["Placed By"] == "IO list (alias)"
+        assert tags["LSHH_5105"]["P&ID"] == "101" and tags["P_5303"]["P&ID"] == "103"
+        index = table(wb["Screen Index"])
+        assert "Analog In" in index[0] and "Interlock" in index[0], list(index[0])
+        trips = table(wb["Trips"])
+        assert len(trips) == sum(1 for c in fx.CE_CAUSES if len(c) > 1 for a in c[6] if a)
+        assert {x["PLC Trip Tag"] for x in trips if x["Effect Tag"] == "P-5101"} == {"P_5101_FO"}, trips[0]
+        assert any(x["Cause Tag"] == "PIT-5107" and x["Criterion"] == "HH > 275 PSIG" and x["P&ID"] == "102"
+                   for x in trips), trips[0]
+        sp = {x["PLC Tag"]: x for x in table(wb["Setpoints"])}
+        assert sp["PIT_5101"]["HH (PLC)"] == 270 and sp["PIT_5101"]["HH (IO list)"] == 270, sp["PIT_5101"]
+        assert sp["PIT_5107"]["Check"] == "not on IO list"     # it is on the second sheet, not read yet
+        assert sp["TT_5402"]["Check"] == "range differs"
+        wb.close()
+
+        # naming sheets reads more than one IO list sheet
+        cfgp = os.path.join(d, "hmi_build", "hmibuild_config.json")
+        with open(cfgp, encoding="utf8") as f:
+            cfg = json.load(f)
+        lay = [dict(l) for l in h.DEFAULT_CONFIG["io_layouts"]]
+        lay[1]["sheets"] = ["Controller IO", "Safety IO"]
+        cfg["io_layouts"] = lay
+        with open(cfgp, "w", encoding="utf8") as f:
+            json.dump(cfg, f)
+        seen = []
+        r = h.run(d, seen.append)
+        assert r and any("[CONTROLLER IO, SAFETY IO]" in x and f"{len(fx.IO_ROWS) - 1} IO list points" in x
+                         for x in seen), seen
+        assert sum(1 for x in r["devices"] if x["screen"]) >= 0.9 * len(fx.DEVICES)
+        assert next(x for x in r["devices"] if x["name"] == "PIT_5107")["rec"]["hh"] == 275
+
+        # a job nothing is set up for says what to do, in the log
+        os.remove(cfgp)
+        seen = []
+        assert h.run(d, seen.append), seen
+        said = "\n".join(seen)
+        assert "Devices found in the PLC exports: 0" in said and "AnalogInput (" in said and "udt_map" in said, said
+        with open(cfgp, "w") as f:
+            f.write("{ not json")
+        seen = []
+        assert h.run(d, seen.append) is None and "not valid JSON" in seen[-1], seen
+        # and a sheet in no known layout is reported, with what was looked for
+        os.remove(cfgp)
+        wb = openpyxl.load_workbook(os.path.join(d, "Demo IO.xlsx"))
+        for ws in wb.worksheets:
+            for c in ws[3]:
+                c.value = "POINT" if c.value == "TAG" else c.value
+        wb.save(os.path.join(d, "Demo IO.xlsx"))
+        wb.close()
+        seen = []
+        h.run(d, seen.append)
+        said = "\n".join(seen)
+        assert "no IO list found" in said and "'TAG' + 'DRAWING NAME'" in said and "Demo IO.xlsx" in said, said
 
 
 def drawing_only_copy(td):
@@ -393,7 +471,7 @@ def exe_tests(exe):
 def main(argv):
     if "--exe" in argv:
         return exe_tests(argv[argv.index("--exe") + 1])
-    for t in (test_units, test_version, test_end_to_end, test_run_and_log_file, test_drawing_only_pid,
+    for t in (test_units, test_version, test_end_to_end, test_other_schema, test_run_and_log_file, test_drawing_only_pid,
               test_window):
         note = t()
         print(f"{'skip' if note else 'ok  '} {t.__name__}" + (f": {note}" if note else ""))

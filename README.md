@@ -19,8 +19,8 @@ The exe is not code signed, so Windows SmartScreen may ask before the first run 
 | File | Needed | How it is recognised |
 |---|---|---|
 | `*.L5X` | **Required.** One Studio 5000 export per controller | file extension |
-| IO list `.xlsx` | optional | a sheet with `Instrument Tag` and `P&ID` columns in its first 15 rows |
-| C&E `.xlsx` | optional | a sheet with a `FIELD DEVICE` column |
+| IO list `.xlsx` | optional | a sheet whose heading row matches one of the IO list layouts |
+| C&E `.xlsx` | optional | a sheet whose heading row matches one of the C&E layouts |
 | P&ID `.pdf` | optional | any pdf; a name containing `PID` or `P&ID` wins if there are several |
 
 **The PLC export is required.** Devices come from the controller tags; without an L5X there is nothing to build and the program stops and says so.
@@ -34,7 +34,7 @@ A subfolder named `hmi_build` inside your folder:
 | `<project>_HMI_Build_Workbook.xlsx` | Screen Index, Screen Tags, Equipment Master, P&ID Cross Reference, Trips, Setpoints, IO Modules, Exceptions, Development Tracker, Sources |
 | `<project>_ignition_tags.json` | Ignition tag import: one folder per screen, one UDT instance per device |
 | `screen_plan.xlsx` | the one file you edit |
-| `hmibuild_config.json` | data type to UDT map and other settings |
+| `hmibuild_config.json` | how this job's documents are laid out; see below |
 | `hmidevbook.log` | the log of the last run, with the full error if it stopped |
 
 **UDT definitions must already exist in the gateway before the tag import.** The JSON holds instances only (`AI`, `AO`, `DI`, `DO`, `PIDi`, `MTR`, `MTR E300`, `VFD_753`, `Trip_16`, `Vlv`, `FireDetect`); it does not create the types.
@@ -43,13 +43,25 @@ A subfolder named `hmi_build` inside your folder:
 
 **Screen grouping is proposed, and the engineer finishes it in `screen_plan.xlsx`.** The first run places every device on a P&ID sheet and proposes one screen per group of related sheets, taken from the drawing titles. That proposal is a first guess. Open `hmi_build\screen_plan.xlsx`: each row is a P&ID sheet; give rows the same Screen Name to put them on one screen, set Area and Tag Folder if you want them, and use the Tag Overrides sheet to move single PLC tags (wildcards such as `ESD_*` work). Save, close Excel, and build again: the program reads your plan and never rewrites it. Delete the file to get a fresh proposal.
 
+## A job with different documents
+
+How a job's documents are laid out is held in `hmi_build\hmibuild_config.json`, written with the built-in settings on the first build. Edit it, save, build again; copy it into the next job's `hmi_build` to reuse it. It holds:
+
+- **PLC program:** `udt_map` (PLC data type to Ignition UDT; only mapped types are devices), `module_map`, `ignore_tags`, `topics`, `limit_members` (which structure members hold range and limits), `trip_suffix`, `udt_roles`, `udt_order`.
+- **P&ID numbers:** `pid_regex`, `pid_prefix`, `pid_bare_regex`, `pid_drawing_regex`.
+- **IO list:** `io_layouts`, a list of layouts tried in order; each names the headings used for tag, P&ID, description, range, limits and so on, and optionally the sheets to read. Built in: `instrument-tag` and `tag-drawing`.
+- **C&E:** `ce_layouts`, a list of layouts tried in order; each names the cause column headings and the rows that hold each effect's tag, P&ID and description. Built in: `field-device` and `tag-number`.
+
+The log names the layout used for each document. When a document is not recognised, or no PLC data type is mapped, the log says what was looked for and which setting to change. `USER-GUIDE.txt` describes every setting.
+
 ## Known limits
 
-- Version 1.0.0 is the first packaged release. The reading and placement logic was scored against one real job from the Linux command line. The Windows exe and the window are exercised only by the automated tests in this repository, on an invented demo plant, on GitHub's Windows runners. Nobody has yet used the window by hand on a real job.
+- The reading and placement logic was scored against one real job from the Linux command line. The Windows exe and the window are exercised only by the automated tests in this repository, on an invented demo plant, on GitHub's Windows runners. Nobody has yet used the window by hand on a real job.
 - The tests check that the window is built, runs a build, shows the log and enables its buttons. They do not check how it looks, and they do not click Browse or the three Open buttons.
 - Drawing-only P&IDs (no text layer) are read with the bundled Tesseract, about 6 seconds a sheet the first time. OCR of drawings is imperfect; sheet numbers are corrected against the drawing index, but equipment title blocks can be missed. Check the Equipment Master.
 - With no P&ID text at all, the workbook is still built: screens are named by P&ID number and the Equipment Master comes from the IO list.
-- Only the layouts described above are recognised. An IO list or C&E with other column headings is reported as not found.
+- A document is read only if a layout in the config file describes it. Layouts cover a heading row over one row per point (IO list) and one matrix with causes down and effects across (C&E). One C&E sheet is read; vendor package matrices in other forms are not.
+- The second built-in layouts and the settings above were added in 1.1.0 and tried on one further real job from the command line; the result was not checked line by line against that job's documents.
 - Close the workbook and the screen plan in Excel before building again, or the build stops because it cannot write the file.
 - Started with a folder argument the exe has no console: it says nothing on screen. Look at the exit code and `hmi_build\hmidevbook.log`.
 - The exe is not code signed.
