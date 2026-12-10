@@ -1,4 +1,4 @@
-HMIDEVBOOK 1.2.0
+HMIDEVBOOK 1.2.1
 ================
 
 What it does
@@ -12,8 +12,13 @@ HMIDEVBOOK.exe from it.
 
 Three things to know first
 --------------------------
-1. The PLC export is required. Without an L5X file there are no
-   devices and the build stops.
+1. The PLC export is the best source. Without an L5X file the
+   workbook is built from the IO list, C&E and P&ID: one device per
+   IO list point, UDT from the signal type (AI, AO, DI, DO), topic
+   from the system column. Motors, valves and PID loops are then
+   separate points, not one device, and there is no IO Modules
+   sheet. Build again when the L5X arrives; the screen plan is kept.
+   With no L5X and no IO list the build stops.
 2. The screen grouping is proposed. It is a first guess from the
    drawing titles. The engineer finishes it in screen_plan.xlsx.
 3. The UDT definitions must already exist in the Ignition gateway
@@ -21,7 +26,8 @@ Three things to know first
 
 Put these in one folder
 -----------------------
-  *.L5X            Studio 5000 export, one per controller (required)
+  *.L5X            Studio 5000 export, one per controller (or, without
+                   it, an IO list)
   IO list .xlsx    a workbook in one of the known layouts
   C&E .xlsx        a workbook in one of the known layouts
                    (see "A job with different documents")
@@ -176,6 +182,8 @@ PLC program (L5X)
                   and the four limits (LimitHH or HHLimit, and so on).
   trip_suffix     the ending that makes a trip tag out of the tag it
                   trips: _Trip1, _FO ...
+  io_udt          used only with no L5X: the UDT for an IO list point
+                  by signal type, AI, AO, DI, DO
   udt_roles       which of your UDTs are analog, pid, motor, valve,
                   output, trip. Setpoints, Trips and the Equipment
                   Master use this.

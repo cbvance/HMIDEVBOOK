@@ -19,14 +19,14 @@ The exe is not code signed, so Windows SmartScreen may ask before the first run 
 
 | File | Needed | How it is recognised |
 |---|---|---|
-| `*.L5X` | **Required.** One Studio 5000 export per controller | file extension |
+| `*.L5X` | best source; one Studio 5000 export per controller. Without it an IO list is needed | file extension |
 | IO list `.xlsx` | optional | a sheet whose heading row matches one of the IO list layouts |
 | C&E `.xlsx` | optional | a sheet whose heading row matches one of the C&E layouts |
 | IO list `.pdf` | optional | used when there is no `.xlsx` IO list: a pdf whose first pages hold a ruled table with an IO list heading row |
 | P&ID `.pdf` | optional | any other pdf; a name containing `PID` or `P&ID` wins if there are several |
 | `*.gwbk` | Upgrade / Mod tab only, **required there** | file extension; the newest if there are several |
 
-**The PLC export is required.** Devices come from the controller tags; without an L5X there is nothing to build and the program stops and says so.
+**The PLC export is the best source, and no longer required.** With an L5X, devices come from the controller tags. Without one, the workbook is built from the IO list, C&E and P&ID: every IO list point becomes one device, its UDT taken from the signal type (AI, AO, DI, DO; `io_udt` in the config file), its topic from the IO list's system column. Motors, valves and PID loops are then not put together from their points, there is no IO Modules sheet, and tag names are the IO list tags with `_` for the dash. Build again when the L5X arrives; the screen plan is kept. With neither an L5X nor an IO list the program stops and says so.
 
 ## What comes out
 
@@ -94,6 +94,7 @@ The log names the layout used for each document. When a document is not recognis
 - Which window shows a tag is found by searching the window for the tag's path or name. A tag shown only through an indirect binding (a path built at run time) is listed as not shown. The folder and window suggested for a new tag are those its drawing or loop neighbours use today; they are a suggestion.
 - A tag is matched between PLC, IO list and gateway by name. A renamed tag appears as one Demo and one New or HMI only.
 - An IO list as a pdf is read only when it is a table with ruled lines or clear columns and a text layer. A scanned IO list is not read.
+- The build without an L5X was added in 1.2.1 and tried on the demo plant and on one real job's IO list and P&IDs from the Linux command line; the result was not checked line by line.
 - Close the workbook and the screen plan in Excel before building again, or the build stops because it cannot write the file.
 - Started with a folder argument the exe has no console: it says nothing on screen. Look at the exit code and `hmi_build\hmidevbook.log`.
 - The exe is not code signed.

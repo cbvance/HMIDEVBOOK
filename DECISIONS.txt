@@ -81,3 +81,11 @@ LICENCE
 - Typed-in cells (yellow) are carried over by key column; rows that vanish are kept on "Carried Over, No Row".
 - IO list as pdf: used only when no xlsx IO list is found; tables come from PyMuPDF find_tables. Scans are not read (no OCR of tables).
 - The test gateway backup and pdf IO list are invented and written to a temp folder at test time; .gwbk stays blocked by .gitignore.
+
+1.2.1 - NO L5X IS NOT A STOP (requested by the owner; replaces the original "PLC export required")
+- Without an L5X, each IO list point is one device. UDT from the signal type through io_udt (AI, AO, DI, DO; RTD and thermocouple count as AI). Any other signal type: analog if the point has a range, else DI, and listed on Exceptions.
+- Topic is the IO list's system column (through "topics"), "PLC" when blank. Tag name is the IO list tag with _ for anything not a letter or digit.
+- Motors, valves and PID loops are not assembled from their points: that needs the PLC data types. Said in the log and the docs.
+- With no PLC, the project name is the folder name.
+- The build stops only when there is neither an L5X nor an IO list.
+- The Upgrade / Mod tab is unchanged: without an L5X its IO list points stay New, not devices.

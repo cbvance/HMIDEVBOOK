@@ -43,7 +43,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 APP = "HMIDEVBOOK"
-VERSION = "1.2.0"         # the one place the version is kept
+VERSION = "1.2.1"         # the one place the version is kept
 LOG_NAME = "hmidevbook.log"
 
 DEFAULT_CONFIG = {
@@ -104,6 +104,9 @@ DEFAULT_CONFIG = {
     "udt_roles": {"analog": ["AI"], "pid": ["PIDi"], "motor": ["MTR", "MTR E300", "VFD_753"],
                   "valve": ["Vlv"], "output": ["DO"], "trip": ["Trip_16"]},
     # Column and sort order of UDTs. Others follow in name order.
+    # Used only when the folder has no L5X: the UDT given to an IO list point,
+    # by its signal type. AI also takes RTD and thermocouple points.
+    "io_udt": {"AI": "AI", "AO": "AO", "DI": "DI", "DO": "DO"},
     "udt_order": ["MTR", "MTR E300", "VFD_753", "Vlv", "PIDi", "AO", "AI", "DI", "DO",
                   "Trip_16", "FireDetect"],
     # IO list layouts, tried in order. A sheet is an IO list when one row in its
@@ -912,6 +915,18 @@ def infer_device_types(plcs, io, ce, cfg):
             [l for n, l in sorted(lines, reverse=True)])
 
 
+def io_kind(r):
+    """AI, AO, DI or DO for an IO list record, and whether its signal type said so."""
+    t = (r.get("iotype") or "").upper().strip()
+    for k in ("AO", "AI", "DO", "DI"):
+        if re.match(k + r"(?![A-Z])", t) or re.match({"A": "ANALOG", "D": "(DIGITAL|DISCRETE)"}[k[0]] + r"\W*"
+                                                     + {"I": "IN", "O": "OUT"}[k[1]], t):
+            return k, True
+    if re.match(r"(RTD|TC|T/C|THERMOCOUPLE|4-20)", t):
+        return "AI", True
+    return ("AI" if r.get("eumax") is not None else "DI"), False
+
+
 def discover(folder, log, cfg=None):
     found = {"l5x": [], "io": None, "ce": None, "pdf": [], "xlsx": []}
     for fn in sorted(os.listdir(folder)):
@@ -961,10 +976,12 @@ def build(folder, log=None, use_ocr=True, gateway=None):
         log(f"{APP} {VERSION}")
         log(f"Folder: {folder}")
     src = discover(folder, log, cfg)
-    if not src["l5x"] and gateway is None:
-        raise RuntimeError("No .L5X file found in the folder. The PLC export is required.")
+    if not src["l5x"] and not src["io"] and gateway is None:
+        raise RuntimeError("No .L5X file and no IO list found in the folder. One of them is needed: "
+                           "devices come from the PLC export or, without it, from the IO list.")
     if not src["l5x"]:
-        log("  no L5X in the folder: the comparison is against the IO list only")
+        log("  no L5X in the folder: the comparison is against the IO list only" if gateway is not None else
+            "  no L5X in the folder: the devices are taken from the IO list")
     log("Reading sources")
     plcs = [read_l5x(p, cfg, log) for p in src["l5x"]]
     io = read_iolist(src["io"][0], src["io"][1], cfg, log) if src["io"] else []
@@ -1139,7 +1156,29 @@ def build(folder, log=None, use_ocr=True, gateway=None):
                             "topic": plc["topic"], "pid": pid, "why": why, "rec": rec,
                             "desc": (rec["desc"] if rec and rec["desc"] else clean(t["desc"])),
                             "plc": t})
-    log(f"Devices found in the PLC exports: {len(devices)}  (modules: {len(modules)})")
+    if not plcs and gateway is None:
+        # no PLC export: one device per IO list point, its UDT from the signal type
+        seen_keys = set()
+        for r in io:
+            if r["key"] in seen_keys or (skip_spares and r["desc"].upper() in ("SPARE", "SPARES", "NOT USED")):
+                continue
+            seen_keys.add(r["key"])
+            kind, sure = io_kind(r)
+            name = re.sub(r"[^A-Za-z0-9]+", "_", r["tag"]).strip("_")
+            pid, why = locate(name, r["desc"])
+            devices.append({"name": name, "key": r["key"], "udt": cfg["io_udt"].get(kind, kind), "dt": "",
+                            "topic": cfg["topics"].get(r["system"]) or r["system"] or "PLC", "pid": pid, "why": why,
+                            "rec": r, "desc": r["desc"], "plc": {}, "guess": "" if sure else
+                            f"signal type '{r['iotype'] or '(blank)'}' is not AI, AO, DI or DO"})
+        n = sum(1 for d in devices if d["guess"])
+        log(f"Devices taken from the IO list: {len(devices)}  (one per IO point; the UDT is from the signal type)")
+        if n:
+            log(f"  {n} of them have a signal type that is not AI, AO, DI or DO; their UDT is a guess from the")
+            log("  range (a range means analog). They are listed on the Exceptions sheet.")
+        log("  Motors, valves and PID loops are not put together from their points without the PLC export,")
+        log("  and there are no IO modules. Build again when the L5X is available.")
+    else:
+        log(f"Devices found in the PLC exports: {len(devices)}  (modules: {len(modules)})")
     if unmapped and len(devices) < sum(unmapped.values()):
         log("  PLC data types that are not in udt_map (the most used): "
             + ", ".join(f"{dt} ({n})" for dt, n in unmapped.most_common(12)))
@@ -1209,14 +1248,16 @@ def build(folder, log=None, use_ocr=True, gateway=None):
         seq[a] += 1
         s["id"] = f"{codes[a]}-{seq[a]:03d}"
     std = [{"id": f"M-{i + 1:03d}", "name": n} for i, n in enumerate(
-        cfg["standard_screens"][:2] + [f"{p['topic']} IO" for p in plcs] + cfg["standard_screens"][2:])]
+        cfg["standard_screens"][:2] + [f"{t} IO" for t in ([p["topic"] for p in plcs] or sorted({d["topic"] for d in devices}))]
+        + cfg["standard_screens"][2:])]
 
     if not plan_was_read and gateway is None:
         write_plan(planp, plan, used, sheets)
         log(f"Screen plan written: {os.path.basename(planp)}  (edit the Screen Name column and run again)")
 
     project = os.path.commonprefix([p["controller"] or "" for p in plcs]).strip("_ ") or \
-        (plcs[0]["controller"] if plcs else "") or (gateway or {}).get("name") or "Project"
+        (plcs[0]["controller"] if plcs else "") or (gateway or {}).get("name") or \
+        re.sub(r"[^A-Za-z0-9]+", "_", os.path.basename(folder)).strip("_") or "Project"
     result = {"project": project, "plcs": plcs, "devices": devices, "modules": modules, "screens": screens,
               "std": std, "plan": plan, "sheets": sheets, "equipment": equipment, "io": io, "ce": ce,
               "unmapped": unmapped, "cfg": cfg, "num_idx": num_idx, "src": src, "used": used, "eq_pid": eq_pid, "canon": canon}
@@ -1541,6 +1582,10 @@ def write_workbook(path, R, log):
             continue        # run status, start, speed: part of the motor or valve device
         rows.append(["IO list point with no PLC device", r["tag"], f"{r['desc']} ({r['pid']}, {r['rectype']} {r['iotype']})",
                      "Confirm it is carried inside another device or add it to the PLC"])
+    for d in devices:
+        if d.get("guess"):
+            rows.append(["UDT guessed for an IO list point", d["name"], f"{d['udt']}: {d['guess']}",
+                         "Confirm the UDT; change io_udt in hmibuild_config.json, or build again with the L5X"])
     for dt, n in R["unmapped"].most_common():
         rows.append(["PLC data type not mapped to a UDT", dt, f"{n} tags", "Add to udt_map in hmibuild_config.json if it is a device"])
     fill_sheet(ws, rows, [32, 20, 80, 60])
@@ -1558,6 +1603,8 @@ def write_workbook(path, R, log):
     rows = [["Source", "File", "Read"]]
     for p in R["plcs"]:
         rows.append(["PLC export", p["file"], f"{len(p['tags'])} controller tags, topic [{p['topic']}]"])
+    if not R["plcs"]:
+        rows.append(["PLC export", "(none)", "Devices are the IO list points, one each; UDT from the signal type"])
     rows.append(["IO list", os.path.basename(R["src"]["io"][0]) if R["src"]["io"] else "(none)", f"{len(R['io'])} points"])
     rows.append(["C&E", os.path.basename(R["src"]["ce"][0]) if R["src"]["ce"] else "(none)",
                  f"{len(R['ce']['causes'])} causes, {len(R['ce']['effects'])} effects"])
@@ -2268,7 +2315,8 @@ def sources_line(folder, mode="new"):
     except Exception as e:
         return f"Could not read the folder: {e}"
     n = len(f["l5x"])
-    first = [f"{n} L5X" if n else "no L5X (required)"]
+    first = [f"{n} L5X" if n else ("no L5X (devices will come from the IO list)" if f["io"] else
+                                   "no L5X and no IO list (one is needed)")]
     if mode == "upgrade":
         first = [f"gateway backup ({os.path.basename(f['gwbk'][0])})" if f["gwbk"] else "no gateway backup .gwbk (required)",
                  f"{n} L5X" if n else "no L5X"]

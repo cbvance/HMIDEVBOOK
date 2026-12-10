@@ -207,7 +207,7 @@ def test_run_and_log_file():
         os.makedirs(empty)
         seen = []
         assert h.run(empty, seen.append) is None
-        assert seen[-1].startswith("STOPPED: No .L5X file found"), seen
+        assert seen[-1].startswith("STOPPED: No .L5X file and no IO list found"), seen
         assert not any("Traceback" in s for s in seen)           # the window shows one plain line
         with open(os.path.join(empty, "hmi_build", h.LOG_NAME), encoding="utf8") as f:
             text = f.read()
@@ -457,6 +457,47 @@ def test_upgrade():
         assert os.path.basename(r["workbook"]) == "DemoGateway_Upgrade_Workbook.xlsx"
 
 
+def test_no_l5x():
+    """Without the PLC export the workbook is built from the IO list, C&E and P&ID."""
+    import openpyxl
+    with tempfile.TemporaryDirectory() as td:
+        d = fixture_copy(td)
+        for f in ("DEMO_PCS.L5X", "DEMO_SCS.L5X"):
+            os.remove(os.path.join(d, f))
+        assert "no L5X (devices will come from the IO list)" in h.sources_line(d)
+        seen = []
+        r = h.run(d, seen.append)
+        said = "\n".join(seen)
+        assert r and seen[-1] == "Done." and "the devices are taken from the IO list" in said, said
+        points = {x[0] for x in fx.IO_ROWS if x[0] != "SPARE"}
+        assert f"Devices taken from the IO list: {len(points)} " in said, said
+        assert os.path.basename(r["workbook"]) == "Demo_Plant_sources_HMI_Build_Workbook.xlsx", r["workbook"]
+        wb = openpyxl.load_workbook(r["workbook"])
+        tags = {x["PLC Tag"]: x for x in table(wb["Screen Tags"])}
+        assert len(tags) == len(points), (len(tags), len(points))
+        row = tags["PIT_5101"]
+        assert (row["UDT"], row["Topic"], row["P&ID"], row["EU Max"], row["HH"], row["Instrument Tag"]) == \
+            ("AI", "[PCS]", "PD101", 300, 270, "PIT-5101"), row
+        assert row["Screen Name"] not in ("", "(not placed)") and row["Tag Path"].endswith("/PIT_5101"), row
+        want = {"AI": "AI", "AO": "AO", "DI": "DI", "DO": "DO"}
+        for x in fx.IO_ROWS:
+            if x[5] in want and x[0] != "SPARE":
+                assert tags[x[0].replace("-", "_")]["UDT"] == want[x[5]], x
+        placed = sum(1 for x in tags.values() if x["Screen ID"])
+        assert placed >= len(tags) - 2, (placed, len(tags))
+        assert any(x["Source"] == "PLC export" and x["File"] == "(none)" for x in table(wb["Sources"]))
+        assert len(table(wb["Trips"])) > 0 and len(table(wb["Screen Index"])) > 4
+        wb.close()
+        with open(r["tags_json"], encoding="utf8") as f:
+            doc = json.load(f)
+        assert sum(len(x["tags"]) for x in doc["tags"]) == placed
+        assert os.path.isfile(r["plan_path"])
+    k = h.io_kind
+    assert k({"iotype": "AI-I HART"}) == ("AI", True) and k({"iotype": "DO-RLY"}) == ("DO", True)
+    assert k({"iotype": "RTD"}) == ("AI", True) and k({"iotype": "Analog Output"}) == ("AO", True)
+    assert k({"iotype": "SOFT", "eumax": 5}) == ("AI", False) and k({"iotype": "MODBUS"}) == ("DI", False)
+
+
 def test_gateway_83():
     """The file layout of an Ignition 8.3 backup, as described; invented content."""
     import json
@@ -573,7 +614,7 @@ def test_window():
             assert pump(lambda: not ui["state"]["busy"], 60)
             assert pump(lambda: "STOPPED: No .L5X" in text(), 5), text()
             assert "Traceback" not in text()
-            assert "no L5X (required)" in ui["found"]["text"]
+            assert "no L5X and no IO list (one is needed)" in ui["found"]["text"]
             assert str(ui["open_workbook"]["state"]) == "disabled"
             assert str(ui["open_output"]["state"]) == "normal"
             with open(os.path.join(empty, "hmi_build", h.LOG_NAME), encoding="utf8") as f:
@@ -673,7 +714,7 @@ def exe_tests(exe):
 def main(argv):
     if "--exe" in argv:
         return exe_tests(argv[argv.index("--exe") + 1])
-    for t in (test_units, test_version, test_end_to_end, test_other_schema, test_upgrade, test_gateway_83,
+    for t in (test_units, test_version, test_end_to_end, test_other_schema, test_no_l5x, test_upgrade, test_gateway_83,
               test_run_and_log_file,
               test_drawing_only_pid,
               test_window):
